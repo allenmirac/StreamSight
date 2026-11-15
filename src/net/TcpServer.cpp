@@ -88,3 +88,13 @@ void TcpServer::RemoveConnection(SOCKET sockfd) {
   connections_.erase(sockfd);
   stop_cv_.notify_one();
 }
+
+std::vector<TcpConnection::Ptr> TcpServer::SnapshotConnections() {
+  std::lock_guard<std::mutex> locker(mutex_);
+  std::vector<TcpConnection::Ptr> out;
+  out.reserve(connections_.size());
+  for (const auto& kv : connections_) {
+    out.push_back(kv.second);
+  }
+  return out;
+}

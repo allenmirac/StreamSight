@@ -1,5 +1,8 @@
 #include "RtspServer.h"
 
+#include <algorithm>
+
+#include "MediaSession.h"
 #include "RtspConnection.h"
 #include "net/Logger.h"
 #include "net/SocketUtil.h"
@@ -11,6 +14,70 @@ using namespace std;
 RtspServer::RtspServer(EventLoop* loop) : TcpServer(loop) {}
 
 RtspServer::~RtspServer() {}
+
+RtspServer::ReaperDecision RtspServer::EvaluateReap(bool armed, bool alive,
+                                                    bool in_session) {
+  if (!armed) {
+    return {true, false};
+  }
+  if (!in_session) {
+    return {false, false};  // handshaking: let TCP semantics handle it
+  }
+  return alive ? ReaperDecision{true, false} : ReaperDecision{false, true};
+}
+
+bool RtspServer::Start(std::string ip, uint16_t port) {
+  if (!TcpServer::Start(ip, port)) {
+    return false;
+  }
+
+  if (session_timeout_sec_ > 0) {
+    const uint32_t interval_ms =
+        min(session_timeout_sec_ * 1000 / 2, 10000u);
+    reaper_timer_id_ = event_loop_->AddTimer(
+        [this]() -> bool { return this->OnReapTick(); }, interval_ms);
+  }
+
+  return true;
+}
+
+void RtspServer::Stop() {
+  if (reaper_timer_id_ != 0) {
+    event_loop_->RemoveTimer(reaper_timer_id_);
+    reaper_timer_id_ = 0;
+  }
+  TcpServer::Stop();
+}
+
+bool RtspServer::OnReapTick() {
+  for (auto& tcp_conn : SnapshotConnections()) {
+    RtspConnection* conn = dynamic_cast<RtspConnection*>(tcp_conn.get());
+    if (conn == nullptr) {
+      continue;
+    }
+
+    const SOCKET fd = conn->GetSocket();
+    const bool armed = (armed_.count(fd) != 0);
+    const bool in_session = conn->IsPlay() || conn->IsRecord();
+    const ReaperDecision d = EvaluateReap(armed, conn->IsAlive(), in_session);
+
+    if (d.kick) {
+      armed_.erase(fd);
+      MediaSession::Ptr media_session =
+          LookMediaSession(conn->GetMediaSessionId());
+      if (media_session) {
+        media_session->RemoveClient(fd);
+      }
+      conn->Disconnect();
+    } else if (d.arm) {
+      armed_.insert(fd);
+      conn->ResetAliveCount();
+    } else {
+      armed_.erase(fd);
+    }
+  }
+  return true;  // keep repeating
+}
 
 std::shared_ptr<RtspServer> RtspServer::Create(
     streamsight::net::EventLoop* loop) {

@@ -41,6 +41,10 @@ class StreamServer {
   bool Start(const std::string& bind_ip, uint16_t port,
              uint32_t eventloop_threads = 0);
 
+  // Idle-session reaper timeout in seconds; 0 disables reaping. Must be
+  // called before Start(). Keepalive = any RTSP request or RTCP packet.
+  void SetSessionTimeoutSec(uint32_t sec) { session_timeout_sec_ = sec; }
+
   // Stop the RTSP server and join the event-loop threads. Idempotent.
   void Stop();
 
@@ -61,6 +65,7 @@ class StreamServer {
   std::shared_ptr<streamsight::net::EventLoop> event_loop_;
   std::shared_ptr<streamsight::rtsp::RtspServer> rtsp_server_;
   uint16_t port_ = 0;
+  uint32_t session_timeout_sec_ = 60;
 };
 
 }  // namespace streamsight::ffmpeg

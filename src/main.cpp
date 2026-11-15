@@ -60,6 +60,9 @@ static std::map<std::string, std::string> ParseArgs(int argc, char** argv) {
   args["eventloop-threads"] = "2";
   args["enable-audio"] = "1";
   args["pace-fps"] = "-1";  // -1 = auto (pace file sources at --fps)
+  args["session-timeout"] = "60";  // seconds; 0 disables idle-session reaping
+  args["max-clients-per-session"] = "4";
+  args["max-total-kbps"] = "0";  // 0 = unlimited
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -135,6 +138,8 @@ int main(int argc, char** argv) {
   // ── Process-level shared RTSP server (one EventLoop, streams share its
   // threads) ──
   streamsight::ffmpeg::StreamServer server;
+  server.SetSessionTimeoutSec(
+      static_cast<uint32_t>(std::stoul(args["session-timeout"])));
   if (!server.Start("0.0.0.0", rtsp_port)) {
     std::cerr << "[Main] StreamServer bind failed on port " << rtsp_port
               << std::endl;
