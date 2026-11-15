@@ -3,6 +3,7 @@
 #ifndef STREAMSIGHT_RTSP_CONNECTION_H
 #define STREAMSIGHT_RTSP_CONNECTION_H
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -45,23 +46,23 @@ class RtspConnection : public streamsight::net::TcpConnection {
     return task_scheduler_;
   }
 
-  void KeepAlive() { alive_count_++; }
+  // Record activity (any RTSP request or RTCP packet) for the idle reaper.
+  void KeepAlive();
 
-  bool IsAlive() const {
-    if (IsClosed()) {
-      return false;
-    }
+  // Millisecond clock used by the idle reaper. Public so the reaper can
+  // sample the same clock without duplicating time logic.
+  static int64_t NowMsForReaper();
 
-    if (rtp_conn_ != nullptr) {
-      if (rtp_conn_->IsMulticast()) {
-        return true;
-      }
-    }
+  // True when this connection has been silent for at least |timeout_ms|.
+  // Applies to handshake (non-PLAY) connections too; multicast connections
+  // and already-closed connections are never reaped. |timeout_ms| == 0
+  // disables reaping.
+  bool ShouldReap(int64_t now_ms, uint32_t timeout_ms) const;
 
-    return (alive_count_ > 0);
-  }
-
-  void ResetAliveCount() { alive_count_ = 0; }
+  // Pure timeout arithmetic, shared by ShouldReap() and unit tests.
+  static bool ShouldReapForTest(int64_t now_ms, int64_t last_ms,
+                                uint32_t timeout_ms, bool is_multicast,
+                                bool is_closed);
 
   int GetId() const { return task_scheduler_->GetId(); }
 
@@ -74,6 +75,8 @@ class RtspConnection : public streamsight::net::TcpConnection {
   friend class MediaSession;
   friend class RtspServer;
   friend class RtspPusher;
+
+  static int64_t NowMs();
 
   bool OnRead(streamsight::net::BufferReader& buffer);
   void OnClose();
@@ -98,7 +101,9 @@ class RtspConnection : public streamsight::net::TcpConnection {
   void SendSetup();
   void HandleRecord();
 
-  std::atomic_int alive_count_;
+  // Last activity timestamp (steady_clock milliseconds), read by the reaper
+  // from another scheduler.
+  std::atomic<int64_t> last_keepalive_ms_{0};
   std::weak_ptr<Rtsp> rtsp_;
   streamsight::net::TaskScheduler* task_scheduler_ = nullptr;
 

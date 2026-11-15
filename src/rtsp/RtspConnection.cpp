@@ -1,5 +1,7 @@
 #include "RtspConnection.h"
 
+#include <chrono>
+
 #include "MediaSession.h"
 #include "MediaSource.h"
 #include "RtcpMessage.h"
@@ -32,7 +34,7 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
   this->SetCloseCallback(
       [this](std::shared_ptr<TcpConnection> conn) { this->OnClose(); });
 
-  alive_count_ = 1;
+  last_keepalive_ms_.store(NowMs());
 
   rtp_channel_->SetReadCallback([this]() { this->HandleRead(); });
   rtp_channel_->SetWriteCallback([this]() { this->HandleWrite(); });
@@ -52,6 +54,34 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
 }
 
 RtspConnection::~RtspConnection() {}
+
+int64_t RtspConnection::NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+int64_t RtspConnection::NowMsForReaper() { return NowMs(); }
+
+void RtspConnection::KeepAlive() { last_keepalive_ms_.store(NowMs()); }
+
+bool RtspConnection::ShouldReapForTest(int64_t now_ms, int64_t last_ms,
+                                       uint32_t timeout_ms, bool is_multicast,
+                                       bool is_closed) {
+  if (timeout_ms == 0) {
+    return false;
+  }
+  if (is_multicast || is_closed) {
+    return false;
+  }
+  return now_ms - last_ms >= static_cast<int64_t>(timeout_ms);
+}
+
+bool RtspConnection::ShouldReap(int64_t now_ms, uint32_t timeout_ms) const {
+  return ShouldReapForTest(
+      now_ms, last_keepalive_ms_.load(), timeout_ms,
+      rtp_conn_ != nullptr && rtp_conn_->IsMulticast(), IsClosed());
+}
 
 bool RtspConnection::OnRead(BufferReader& buffer) {
   KeepAlive();
@@ -257,13 +287,23 @@ void RtspConnection::HandleCmdDescribe() {
   if (!rtsp || !media_session) {
     size = rtsp_request_->BuildNotFoundRes(res.get(), 4096);
   } else {
-    // Admission control: client-count and total-bandwidth gates.
+    // Admission control: client-count and total-bandwidth gates. If the
+    // server type is unexpected we cannot enforce the limits, so fail
+    // closed instead of admitting an unbounded client.
     auto rtsp_server = std::dynamic_pointer_cast<RtspServer>(rtsp);
+    if (!rtsp_server) {
+      streamsight::observe::MetricsRegistry::Instance().IncCounter(
+          "admission", "rejections");
+      size = rtsp_request_->BuildServiceUnavailableRes(res.get(), 4096);
+      SendRtspMessage(res, size);
+      return;
+    }
     const uint32_t cur_clients = media_session->GetNumClient();
-    const uint32_t total_kbps =
-        rtsp_server ? rtsp_server->GetTotalOutputKbps() : 0;
-    if (rtsp_server &&
-        !RtspServer::AdmitClient(
+    // Avoid snapshotting the whole registry when bandwidth is unlimited.
+    const uint32_t total_kbps = rtsp_server->max_total_kbps() > 0
+                                    ? rtsp_server->GetTotalOutputKbps()
+                                    : 0;
+    if (!RtspServer::AdmitClient(
             cur_clients, rtsp_server->max_clients_per_session(), total_kbps,
             rtsp_server->max_total_kbps())) {
       streamsight::observe::MetricsRegistry::Instance().IncCounter(

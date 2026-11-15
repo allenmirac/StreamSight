@@ -1,31 +1,39 @@
 #include <gtest/gtest.h>
 
+#include "rtsp/RtspConnection.h"
 #include "rtsp/RtspServer.h"
 
+using streamsight::rtsp::RtspConnection;
 using streamsight::rtsp::RtspServer;
 
-TEST(SessionReaper, TwoPhaseDecision) {
-  using RD = RtspServer::ReaperDecision;
+TEST(SessionReaper, IdleTimeoutArithmetic) {
+  constexpr int64_t kLast = 100000;
 
-  // Unarmed connections are only armed (reset counter), never kicked.
-  const RD arm = RtspServer::EvaluateReap(false, false, true);
-  EXPECT_TRUE(arm.arm);
-  EXPECT_FALSE(arm.kick);
+  // Just under the timeout: alive.
+  EXPECT_FALSE(
+      RtspConnection::ShouldReapForTest(kLast + 59999, kLast, 60000, false,
+                                        false));
+  // Exactly at the timeout: reaped (>=).
+  EXPECT_TRUE(RtspConnection::ShouldReapForTest(kLast + 60000, kLast, 60000,
+                                                false, false));
+  // Well past the timeout: reaped.
+  EXPECT_TRUE(RtspConnection::ShouldReapForTest(kLast + 120000, kLast, 60000,
+                                                false, false));
+}
 
-  // Armed + dead + in session -> kick.
-  const RD kick = RtspServer::EvaluateReap(true, false, true);
-  EXPECT_TRUE(kick.kick);
-  EXPECT_FALSE(kick.arm);
+TEST(SessionReaper, DisabledMulticastAndClosedAreNeverReaped) {
+  constexpr int64_t kLast = 0;
+  constexpr int64_t kNow = 1000000000;
 
-  // Armed + dead + still handshaking (not in session) -> no kick, no re-arm.
-  const RD idle = RtspServer::EvaluateReap(true, false, false);
-  EXPECT_FALSE(idle.kick);
-  EXPECT_FALSE(idle.arm);
-
-  // Armed + alive -> stay armed (counter was reset; next tick re-checks).
-  const RD alive = RtspServer::EvaluateReap(true, true, true);
-  EXPECT_TRUE(alive.arm);
-  EXPECT_FALSE(alive.kick);
+  // timeout_ms == 0 disables the reaper.
+  EXPECT_FALSE(
+      RtspConnection::ShouldReapForTest(kNow, kLast, 0, false, false));
+  // Multicast connections are exempt.
+  EXPECT_FALSE(
+      RtspConnection::ShouldReapForTest(kNow, kLast, 60000, true, false));
+  // Already-closed connections need no further action.
+  EXPECT_FALSE(
+      RtspConnection::ShouldReapForTest(kNow, kLast, 60000, false, true));
 }
 
 TEST(SessionAdmission, ClientCountAndBandwidthGates) {

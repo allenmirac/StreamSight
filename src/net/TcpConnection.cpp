@@ -79,6 +79,11 @@ size_t TcpConnection::GetPendingWritePackets() const {
   return write_buffer_->Size();
 }
 
+int TcpConnection::GetWriteQueueCapacity() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return write_buffer_->Capacity();
+}
+
 void TcpConnection::Disconnect() {
   std::lock_guard<std::mutex> lock(mutex_);
   auto conn = shared_from_this();

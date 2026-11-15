@@ -48,6 +48,9 @@ class TcpConnection : public std::enable_shared_from_this<TcpConnection> {
   // Snapshot of the write-queue depth in packets (see BufferWriter::Size).
   size_t GetPendingWritePackets() const;
 
+  // Maximum number of queued packets (backpressure watermark denominator).
+  int GetWriteQueueCapacity() const;
+
   void Disconnect();
 
   bool IsClosed() const { return is_closed_; }

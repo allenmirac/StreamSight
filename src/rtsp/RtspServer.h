@@ -6,7 +6,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "net/TcpServer.h"
 #include "net/Timer.h"
@@ -46,14 +45,6 @@ class RtspServer : public Rtsp, public streamsight::net::TcpServer {
   // over per-client gauges.
   uint32_t GetTotalOutputKbps();
 
-  // Pure decision helper for the alive-reaper two-phase protocol. Kept free
-  // of socket side effects so it is unit-testable.
-  struct ReaperDecision {
-    bool arm;   // true: reset the alive counter and mark armed
-    bool kick;  // true: tear the connection down
-  };
-  static ReaperDecision EvaluateReap(bool armed, bool alive, bool in_session);
-
   bool Start(std::string ip, uint16_t port) override;
   void Stop() override;
 
@@ -76,7 +67,6 @@ class RtspServer : public Rtsp, public streamsight::net::TcpServer {
   uint32_t max_clients_per_session_ = 4;
   uint32_t max_total_kbps_ = 0;  // 0 = unlimited
   streamsight::net::TimerId reaper_timer_id_ = 0;
-  std::unordered_set<SOCKET> armed_;
 };
 
 }  // namespace streamsight::rtsp

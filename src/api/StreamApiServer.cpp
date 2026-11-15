@@ -29,10 +29,11 @@ struct StreamApiServer::Impl {
 namespace {
 
 // Splits a metric key of the form
-//   session.<sid>.client.<ip>_<port>.<field>
-// into its parts. The client token is reassembled from the dot-separated
-// IPv4 octets, so "session.1.client.127.0.0.1_50000.output_kbps" yields
-// sid="1", client="127.0.0.1_50000", field="output_kbps".
+//   session.<sid>.client.<client_token>.<field>
+// by structure rather than by part count, so both IPv4 and IPv6 client
+// tokens work: "session.1.client.127.0.0.1_50000.output_kbps" yields
+// sid="1", client="127.0.0.1_50000", field="output_kbps". The client token
+// is everything between "client." and the LAST '.'.
 bool ParseSessionMetricKey(const std::string& key, std::string* sid,
                            std::string* client, std::string* field) {
   const std::string prefix = "session.";
@@ -41,31 +42,24 @@ bool ParseSessionMetricKey(const std::string& key, std::string* sid,
     return false;
   }
 
-  std::vector<std::string> parts;
-  std::string rest = key.substr(prefix.size());
-  size_t start = 0;
-  while (true) {
-    const size_t dot = rest.find('.', start);
-    if (dot == std::string::npos) {
-      parts.push_back(rest.substr(start));
-      break;
-    }
-    parts.push_back(rest.substr(start, dot - start));
-    start = dot + 1;
-  }
-
-  // <sid> . client . <ip octets...> . <field>
-  if (parts.size() < 5 || parts[1] != "client") {
+  const std::string rest = key.substr(prefix.size());
+  const std::string marker = ".client.";
+  const size_t marker_pos = rest.find(marker);
+  if (marker_pos == std::string::npos || marker_pos == 0) {
     return false;
   }
 
-  *sid = parts.front();
-  *field = parts.back();
-  std::string client_token = parts[2];
-  for (size_t i = 3; i + 1 < parts.size(); ++i) {
-    client_token += "." + parts[i];
+  const std::string sid_token = rest.substr(0, marker_pos);
+  const std::string after = rest.substr(marker_pos + marker.size());
+  const size_t last_dot = after.rfind('.');
+  if (last_dot == std::string::npos || last_dot == 0 ||
+      last_dot + 1 >= after.size()) {
+    return false;
   }
-  *client = client_token;
+
+  *sid = sid_token;
+  *client = after.substr(0, last_dot);
+  *field = after.substr(last_dot + 1);
   return true;
 }
 
@@ -80,6 +74,12 @@ std::string StreamApiServer::MediaSessionStatsJson(
   for (const auto& kv : snapshot) {
     std::string sid, client, field;
     if (!ParseSessionMetricKey(kv.first, &sid, &client, &field)) {
+      continue;
+    }
+    // session_id is emitted as a bare JSON number for backward
+    // compatibility, so only accept an all-digit id.
+    if (sid.empty() ||
+        sid.find_first_not_of("0123456789") != std::string::npos) {
       continue;
     }
     if (!only_id.empty() && sid != only_id) {

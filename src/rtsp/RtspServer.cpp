@@ -14,17 +14,13 @@ using namespace std;
 
 RtspServer::RtspServer(EventLoop* loop) : TcpServer(loop) {}
 
-RtspServer::~RtspServer() {}
-
-RtspServer::ReaperDecision RtspServer::EvaluateReap(bool armed, bool alive,
-                                                    bool in_session) {
-  if (!armed) {
-    return {true, false};
+RtspServer::~RtspServer() {
+  // TcpServer's destructor calls the non-virtual Stop(), so the reaper must
+  // be removed here explicitly as well.
+  if (reaper_timer_id_ != 0 && event_loop_ != nullptr) {
+    event_loop_->RemoveTimer(reaper_timer_id_);
+    reaper_timer_id_ = 0;
   }
-  if (!in_session) {
-    return {false, false};  // handshaking: let TCP semantics handle it
-  }
-  return alive ? ReaperDecision{true, false} : ReaperDecision{false, true};
 }
 
 bool RtspServer::AdmitClient(uint32_t current_clients, uint32_t max_clients,
@@ -41,14 +37,15 @@ bool RtspServer::AdmitClient(uint32_t current_clients, uint32_t max_clients,
 uint32_t RtspServer::GetTotalOutputKbps() {
   const auto snap = streamsight::observe::MetricsRegistry::Instance().Snapshot(
       "session.");
-  uint32_t total = 0;
+  uint64_t total = 0;
   for (const auto& kv : snap) {
     if (kv.first.size() > 12 &&
         kv.first.compare(kv.first.size() - 12, 12, ".output_kbps") == 0) {
-      total += static_cast<uint32_t>(kv.second);
+      total += static_cast<uint64_t>(kv.second);
     }
   }
-  return total;
+  const uint64_t kMax = static_cast<uint64_t>(UINT32_MAX);
+  return static_cast<uint32_t>(total > kMax ? kMax : total);
 }
 
 bool RtspServer::Start(std::string ip, uint16_t port) {
@@ -75,31 +72,26 @@ void RtspServer::Stop() {
 }
 
 bool RtspServer::OnReapTick() {
+  const uint32_t timeout_ms = session_timeout_sec_ * 1000u;
   for (auto& tcp_conn : SnapshotConnections()) {
-    RtspConnection* conn = dynamic_cast<RtspConnection*>(tcp_conn.get());
-    if (conn == nullptr) {
+    if (dynamic_cast<RtspConnection*>(tcp_conn.get()) == nullptr) {
       continue;
     }
 
-    const SOCKET fd = conn->GetSocket();
-    const bool armed = (armed_.count(fd) != 0);
-    const bool in_session = conn->IsPlay() || conn->IsRecord();
-    const ReaperDecision d = EvaluateReap(armed, conn->IsAlive(), in_session);
-
-    if (d.kick) {
-      armed_.erase(fd);
-      MediaSession::Ptr media_session =
-          LookMediaSession(conn->GetMediaSessionId());
-      if (media_session) {
-        media_session->RemoveClient(fd);
-      }
-      conn->Disconnect();
-    } else if (d.arm) {
-      armed_.insert(fd);
-      conn->ResetAliveCount();
-    } else {
-      armed_.erase(fd);
+    // Connection state must only be touched on its own scheduler, so post
+    // the idle check there. Capturing the shared_ptr also keeps the
+    // connection alive until the check runs.
+    auto* sched = tcp_conn->GetTaskScheduler();
+    if (sched == nullptr) {
+      continue;
     }
+    sched->AddTriggerEvent([tcp_conn, timeout_ms]() {
+      auto* conn = static_cast<RtspConnection*>(tcp_conn.get());
+      if (conn->ShouldReap(RtspConnection::NowMsForReaper(), timeout_ms)) {
+        // OnClose() removes the client from MediaSession.
+        conn->Disconnect();
+      }
+    });
   }
   return true;  // keep repeating
 }

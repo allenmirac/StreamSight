@@ -87,11 +87,12 @@ class RtpConnection {
   uint64_t GetBackpressureDropCount() const { return backpressure_drop_count_; }
   uint64_t GetUdpDropCount() const { return udp_drop_count_; }
 
-  // Per-channel derived rates over the last sample window.
+  // Per-channel derived rates over the last sample window. Counters are
+  // 64-bit on the wire, so keep the deltas 64-bit as well.
   struct RateStats {
-    uint32_t kbps = 0;
-    uint32_t fps = 0;
-    uint32_t pps = 0;
+    uint64_t kbps = 0;
+    uint64_t fps = 0;
+    uint64_t pps = 0;
   };
 
   // Compute rates from counter deltas since the previous call and refresh
@@ -99,8 +100,8 @@ class RtpConnection {
   RateStats SampleRates(MediaChannelId channel_id);
 
   // Test hook: add raw counters as if traffic had flown.
-  void InjectStatsForTest(MediaChannelId channel_id, uint32_t octets,
-                          uint32_t packets, uint32_t frames);
+  void InjectStatsForTest(MediaChannelId channel_id, uint64_t octets,
+                          uint64_t packets, uint64_t frames);
 
   // Returns true (and marks closed) when the write queue has been at >=90%
   // capacity for 5 consecutive checks. Each below-threshold call resets the
@@ -186,11 +187,21 @@ class RtpConnection {
   streamsight::net::TimerId rtcp_timer_id_ = 0;
   streamsight::net::TimerId stats_timer_id_ = 0;
 
+  // Scheduler owning the timers, cached at timer start. During
+  // ~RtspConnection the weak_ptr can no longer be locked, so timer removal
+  // must not depend on rtsp_connection_.
+  streamsight::net::TaskScheduler* scheduler_ = nullptr;
+
+  // Full per-session metric prefix ("<sid>.client.<ip>_<port>.") built when
+  // the stats timer starts. Cached so teardown/destruction can drop the
+  // gauges even after rtsp_connection_ has expired.
+  std::string stats_prefix_;
+
   // Rate-sampling baselines and frame counters, per media channel.
-  uint32_t last_octets_[MAX_MEDIA_CHANNEL] = {0};
-  uint32_t last_packets_[MAX_MEDIA_CHANNEL] = {0};
-  uint32_t last_frames_[MAX_MEDIA_CHANNEL] = {0};
-  uint32_t frame_count_[MAX_MEDIA_CHANNEL] = {0};
+  uint64_t last_octets_[MAX_MEDIA_CHANNEL] = {0};
+  uint64_t last_packets_[MAX_MEDIA_CHANNEL] = {0};
+  uint64_t last_frames_[MAX_MEDIA_CHANNEL] = {0};
+  uint64_t frame_count_[MAX_MEDIA_CHANNEL] = {0};
   int high_watermark_ticks_ = 0;
 };
 
