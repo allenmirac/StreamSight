@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -66,6 +67,14 @@ class StreamApiServer {
   // Legacy result/event API (ported, see StreamApiServer.cpp)
   void UpdateResult(const streamsight::ai::AnalysisResult& result);
   void AddEvent(const streamsight::ai::AnalysisResult& result);
+
+  // RTSP media-session statistics. Pure function over a MetricsRegistry
+  // snapshot; exposed so it can be unit-tested without HTTP.
+  // Gauge key layout: session.<sid>.client.<ip>_<port>.<field>.
+  // When |only_id| is non-empty only that session is emitted.
+  static std::string MediaSessionStatsJson(
+      const std::map<std::string, double>& snapshot,
+      const std::string& only_id = "");
 
  private:
   struct SessionEntry {

@@ -250,6 +250,9 @@ for line in sys.stdin:
 | `--max-frame-age-ms` | `500` | 帧最大存活时间（背压修剪） |
 | `--time-window-ms` | `0` | 滑动时间窗口宽度（背压修剪） |
 | `--eventloop-threads` | `2` | 进程级 EventLoop 线程数 |
+| `--session-timeout` | `60` | RTSP 会话保活超时（秒）：任何 RTSP 请求或 RTCP 包都算保活，超时未活动则回收；`0` 关闭回收 |
+| `--max-clients-per-session` | `4` | 单条流允许的最大拉流客户端数，超出时 DESCRIBE 返回 503 |
+| `--max-total-kbps` | `0` | 全部客户端输出带宽上限（kbps），达到后新客户端 DESCRIBE 返回 503；`0` 表示不限 |
 
 ### 延迟追踪环境变量
 

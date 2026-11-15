@@ -204,6 +204,66 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 ---
 
+## GET /api/v1/rtsp/sessions
+
+返回所有活跃 **RTSP 媒体会话**的拉流统计：每会话的客户端数、总输出码率、
+背压丢包与 UDP 丢包累计。与下文的 `/api/v1/sessions`（推流会话注册表）
+是两个不同的概念：前者描述 RTSP 客户端侧（谁在看、看得有多流畅），
+后者描述服务端的编码/推流会话。
+
+数据来自每秒采样一次的内部指标（`session.<sid>.client.<ip>_<port>.<field>`），
+客户端在 DESCRIBE 阶段加入统计，连接断开或被回收后自动消失。
+
+**响应**
+
+```json
+{
+  "sessions": [
+    {
+      "session_id": 7,
+      "clients": 2,
+      "output_kbps": 4000,
+      "backpressure_drops": 12,
+      "udp_drops": 0,
+      "client_details": [
+        {
+          "client": "127.0.0.1_50000",
+          "output_kbps": 2100,
+          "fps": 25,
+          "pps": 130,
+          "fraction_lost": 0,
+          "rtt_us": 1200,
+          "watermark": 3.4,
+          "backpressure_drops": 12,
+          "udp_drops": 0
+        }
+      ]
+    }
+  ]
+}
+```
+
+字段说明：
+
+| 字段 | 含义 |
+|---|---|
+| `clients` | 该流当前的 RTSP 拉流客户端数 |
+| `output_kbps` | 该客户端（或会话合计）的实时输出码率 |
+| `fps` / `pps` | 帧率 / 包率，按 RTP marker 位统计一帧 |
+| `fraction_lost` / `rtt_us` | 来自客户端 RTCP RR 的丢包率与环回延迟 |
+| `watermark` | TCP interleaved 发送队列水位百分比（队列已积压包数 / 500） |
+| `backpressure_drops` | 因写队列满被丢弃、等待下一个 I 帧的包数 |
+| `udp_drops` | UDP 模式下内核发送缓冲满（EAGAIN）丢弃的包数 |
+
+---
+
+## GET /api/v1/rtsp/sessions/:id
+
+返回单个 RTSP 媒体会话的客户端明细，结构为上一接口中单个
+`session` 对象。会话不存在（或尚无存活客户端）时返回 404。
+
+---
+
 ## GET /api/v1/sessions
 
 返回所有活跃 session 的 ID 列表及基本状态。

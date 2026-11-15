@@ -17,6 +17,7 @@
 #include "ai/FaceRecognizer.h"
 #include "httplib.h"
 #include "observe/LatencyTracer.h"
+#include "observe/MetricsRegistry.h"
 
 namespace streamsight::api {
 
@@ -24,6 +25,123 @@ namespace streamsight::api {
 struct StreamApiServer::Impl {
   httplib::Server svr;
 };
+
+namespace {
+
+// Splits a metric key of the form
+//   session.<sid>.client.<ip>_<port>.<field>
+// into its parts. The client token is reassembled from the dot-separated
+// IPv4 octets, so "session.1.client.127.0.0.1_50000.output_kbps" yields
+// sid="1", client="127.0.0.1_50000", field="output_kbps".
+bool ParseSessionMetricKey(const std::string& key, std::string* sid,
+                           std::string* client, std::string* field) {
+  const std::string prefix = "session.";
+  if (key.size() <= prefix.size() ||
+      key.compare(0, prefix.size(), prefix) != 0) {
+    return false;
+  }
+
+  std::vector<std::string> parts;
+  std::string rest = key.substr(prefix.size());
+  size_t start = 0;
+  while (true) {
+    const size_t dot = rest.find('.', start);
+    if (dot == std::string::npos) {
+      parts.push_back(rest.substr(start));
+      break;
+    }
+    parts.push_back(rest.substr(start, dot - start));
+    start = dot + 1;
+  }
+
+  // <sid> . client . <ip octets...> . <field>
+  if (parts.size() < 5 || parts[1] != "client") {
+    return false;
+  }
+
+  *sid = parts.front();
+  *field = parts.back();
+  std::string client_token = parts[2];
+  for (size_t i = 3; i + 1 < parts.size(); ++i) {
+    client_token += "." + parts[i];
+  }
+  *client = client_token;
+  return true;
+}
+
+}  // namespace
+
+std::string StreamApiServer::MediaSessionStatsJson(
+    const std::map<std::string, double>& snapshot, const std::string& only_id) {
+  // sid -> client -> field -> value
+  std::map<std::string, std::map<std::string, std::map<std::string, double>>>
+      aggregated;
+
+  for (const auto& kv : snapshot) {
+    std::string sid, client, field;
+    if (!ParseSessionMetricKey(kv.first, &sid, &client, &field)) {
+      continue;
+    }
+    if (!only_id.empty() && sid != only_id) {
+      continue;
+    }
+    aggregated[sid][client][field] = kv.second;
+  }
+
+  std::ostringstream ss;
+  ss << "{\"sessions\":[";
+  bool first_session = true;
+  for (const auto& session : aggregated) {
+    if (!first_session) ss << ',';
+    first_session = false;
+
+    const auto& clients = session.second;
+    double output_kbps = 0;
+    double backpressure_drops = 0;
+    double udp_drops = 0;
+    for (const auto& client : clients) {
+      const auto& fields = client.second;
+      auto get = [&fields](const std::string& name) {
+        const auto it = fields.find(name);
+        return it == fields.end() ? 0.0 : it->second;
+      };
+      output_kbps += get("output_kbps");
+      backpressure_drops += get("backpressure_drops");
+      udp_drops += get("udp_drops");
+    }
+
+    ss << "{\"session_id\":" << session.first
+       << ",\"clients\":" << clients.size()
+       << ",\"output_kbps\":" << output_kbps
+       << ",\"backpressure_drops\":" << backpressure_drops
+       << ",\"udp_drops\":" << udp_drops
+       << ",\"client_details\":[";
+
+    bool first_client = true;
+    for (const auto& client : clients) {
+      if (!first_client) ss << ',';
+      first_client = false;
+
+      const auto& fields = client.second;
+      auto get = [&fields](const std::string& name) {
+        const auto it = fields.find(name);
+        return it == fields.end() ? 0.0 : it->second;
+      };
+      ss << "{\"client\":\"" << EscJson(client.first) << "\""
+         << ",\"output_kbps\":" << get("output_kbps")
+         << ",\"fps\":" << get("fps")
+         << ",\"pps\":" << get("pps")
+         << ",\"fraction_lost\":" << get("fraction_lost")
+         << ",\"rtt_us\":" << get("rtt_us")
+         << ",\"watermark\":" << get("watermark")
+         << ",\"backpressure_drops\":" << get("backpressure_drops")
+         << ",\"udp_drops\":" << get("udp_drops") << "}";
+    }
+    ss << "]}";
+  }
+  ss << "]}";
+  return ss.str();
+}
 
 static std::string FaceResultJson(const streamsight::ai::FaceResult& f) {
   std::ostringstream ss;
@@ -320,6 +438,40 @@ bool StreamApiServer::Start() {
              streamsight::observe::LatencyTracer::Instance().Reset();
              res.set_content("{\"ok\":true}", "application/json");
            });
+
+  // ── V1 RTSP media-session statistics ──────────────────────────────────
+  // Distinct from the stream-session registry below: these report per-
+  // client RTP output rates, loss and backpressure for RTSP consumers.
+
+  // GET /api/v1/rtsp/sessions — every live RTSP media session
+  svr.Get("/api/v1/rtsp/sessions",
+          [](const httplib::Request&, httplib::Response& res) {
+            const auto snapshot =
+                streamsight::observe::MetricsRegistry::Instance().Snapshot(
+                    "session.");
+            res.set_content(StreamApiServer::MediaSessionStatsJson(snapshot),
+                            "application/json");
+          });
+
+  // GET /api/v1/rtsp/sessions/{id} — one media session's client details
+  svr.Get(R"(/api/v1/rtsp/sessions/(\d+))",
+          [](const httplib::Request& req, httplib::Response& res) {
+            const std::string id = req.matches[1];
+            const auto snapshot =
+                streamsight::observe::MetricsRegistry::Instance().Snapshot(
+                    "session.");
+            const std::string body =
+                StreamApiServer::MediaSessionStatsJson(snapshot, id);
+            // Empty sessions array means the id is unknown (or has no live
+            // clients yet).
+            if (body.find("\"session_id\":") == std::string::npos) {
+              res.status = 404;
+              res.set_content("{\"error\":\"Unknown session\"}",
+                              "application/json");
+              return;
+            }
+            res.set_content(body, "application/json");
+          });
 
   // ── V1 Session routes ─────────────────────────────────────────────────
 

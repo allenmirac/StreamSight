@@ -137,6 +137,15 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 
 - `MediaSession` 表示一个 RTSP 会话，关联唯一的会话标识符（suffix），管理该会话下的多个媒体源（同一会话可同时包含视频和音频轨道）。会话还维护了客户端连接和断开的通知回调，供上层进行连接状态跟踪。
 
+**会话生命周期与流控**
+
+本项目是 Reactor（epoll + trigger event）模型，会话管理围绕该模型设计，与 SRS 的"每连接一协程 + 阻塞超时"路线不同：
+
+- **保活与超时回收**：`RtspConnection` 维护 `alive_count_`，任何 RTSP 请求或 RTCP 包（TCP interleaved 与 UDP 两种接收路径）都会 `KeepAlive()`。`RtspServer` 在 0 号调度器上挂周期定时器（间隔 = `min(超时/2, 10s)`），采用**两阶段判定**：先 `ResetAliveCount()` 武装连接，下个周期仍未保活且已处于 PLAY/RECORD 状态则 `Disconnect()` 并从 `MediaSession` 摘除。握手阶段的连接不参与回收，多播连接豁免。超时由 `--session-timeout` 配置（默认 60s，0 关闭）。这一机制同时覆盖了 UDP 客户端静默掉线（只有 TCP 断连才不会触发清理）和 TEARDOWN 不摘客户端两个缺口。
+- **发送背压**：TCP interleaved 模式下 RTP 包进入 `BufferWriter`（上限 500 包）。`TcpConnection::SendWithStatus()` 在队列满时返回 `kBackpressure`，`RtpConnection` 据此进入"丢到下一个 I 帧"状态（与既有 `has_key_frame_` 的等关键帧门控对称），保证恢复时画面可解码而不是花屏。写队列水位（已积压包数/500）每秒采样，连续 5 次 ≥90% 判定客户端带宽不足并主动断开；UDP 模式下 `sendto` 遇 `EAGAIN` 只计数不杀会话，其余错误才 `Teardown`。
+- **准入限流**：`RtspServer::AdmitClient()` 在 DESCRIBE 阶段做两道判定——单流客户端数上限与全局输出带宽上限（Σ 各客户端 `output_kbps`），命中则返回 `503 Service Unavailable`，并累加 `admission.rejections` 计数。与 SRS 只限连接数不同，本项目提供带宽维度的拒绝。
+- **统计出口**：`RtpConnection` 每秒从 `octet_count`/`packet_count` 增量推算码率与包率，按 RTP marker 位计帧率，连同 RTCP RR 的丢包率/RTT、发送队列水位写入 `session.<sid>.client.<ip>_<port>.<field>` 指标，由 `GET /api/v1/rtsp/sessions[/{id}]` 对外提供（详见 [api.md](api.md)）。
+
 - `media.h`、`rtp.h` 和 `rtsp.h` 分别定义了媒体类型枚举、RTP 包头结构和 RTSP 协议常量。
 
 ### 4.3 AI 智能分析模块（src/ai）
