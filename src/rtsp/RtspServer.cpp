@@ -6,6 +6,7 @@
 #include "RtspConnection.h"
 #include "net/Logger.h"
 #include "net/SocketUtil.h"
+#include "observe/MetricsRegistry.h"
 
 using namespace streamsight::rtsp;
 using namespace streamsight::net;
@@ -24,6 +25,30 @@ RtspServer::ReaperDecision RtspServer::EvaluateReap(bool armed, bool alive,
     return {false, false};  // handshaking: let TCP semantics handle it
   }
   return alive ? ReaperDecision{true, false} : ReaperDecision{false, true};
+}
+
+bool RtspServer::AdmitClient(uint32_t current_clients, uint32_t max_clients,
+                             uint32_t total_kbps, uint32_t max_total_kbps) {
+  if (max_clients > 0 && current_clients >= max_clients) {
+    return false;
+  }
+  if (max_total_kbps > 0 && total_kbps >= max_total_kbps) {
+    return false;
+  }
+  return true;
+}
+
+uint32_t RtspServer::GetTotalOutputKbps() {
+  const auto snap = streamsight::observe::MetricsRegistry::Instance().Snapshot(
+      "session.");
+  uint32_t total = 0;
+  for (const auto& kv : snap) {
+    if (kv.first.size() > 12 &&
+        kv.first.compare(kv.first.size() - 12, 12, ".output_kbps") == 0) {
+      total += static_cast<uint32_t>(kv.second);
+    }
+  }
+  return total;
 }
 
 bool RtspServer::Start(std::string ip, uint16_t port) {

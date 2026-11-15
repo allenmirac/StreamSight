@@ -140,6 +140,10 @@ int main(int argc, char** argv) {
   streamsight::ffmpeg::StreamServer server;
   server.SetSessionTimeoutSec(
       static_cast<uint32_t>(std::stoul(args["session-timeout"])));
+  server.SetMaxClientsPerSession(
+      static_cast<uint32_t>(std::stoul(args["max-clients-per-session"])));
+  server.SetMaxTotalKbps(
+      static_cast<uint32_t>(std::stoul(args["max-total-kbps"])));
   if (!server.Start("0.0.0.0", rtsp_port)) {
     std::cerr << "[Main] StreamServer bind failed on port " << rtsp_port
               << std::endl;

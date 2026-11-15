@@ -28,6 +28,8 @@ bool StreamServer::Start(const std::string& bind_ip, uint16_t port,
   event_loop_ = std::make_shared<streamsight::net::EventLoop>(threads);
   rtsp_server_ = streamsight::rtsp::RtspServer::Create(event_loop_.get());
   rtsp_server_->SetSessionTimeoutSec(session_timeout_sec_);
+  rtsp_server_->SetMaxClientsPerSession(max_clients_per_session_);
+  rtsp_server_->SetMaxTotalKbps(max_total_kbps_);
   if (!rtsp_server_->Start(bind_ip, port)) {
     std::cerr << "[StreamServer] RTSP bind failed on " << bind_ip << ":" << port
               << std::endl;

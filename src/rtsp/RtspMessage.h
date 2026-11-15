@@ -83,6 +83,7 @@ class RtspRequest {
   int BuildNotFoundRes(const char* buf, int buf_size);
   int BuildServerErrorRes(const char* buf, int buf_size);
   int BuildUnsupportedRes(const char* buf, int buf_size);
+  int BuildServiceUnavailableRes(const char* buf, int buf_size);
   int BuildUnauthorizedRes(const char* buf, int buf_size, const char* realm,
                            const char* nonce);
 

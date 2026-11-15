@@ -45,6 +45,10 @@ class StreamServer {
   // called before Start(). Keepalive = any RTSP request or RTCP packet.
   void SetSessionTimeoutSec(uint32_t sec) { session_timeout_sec_ = sec; }
 
+  // Admission-control limits; must be called before Start().
+  void SetMaxClientsPerSession(uint32_t n) { max_clients_per_session_ = n; }
+  void SetMaxTotalKbps(uint32_t kbps) { max_total_kbps_ = kbps; }
+
   // Stop the RTSP server and join the event-loop threads. Idempotent.
   void Stop();
 
@@ -66,6 +70,8 @@ class StreamServer {
   std::shared_ptr<streamsight::rtsp::RtspServer> rtsp_server_;
   uint16_t port_ = 0;
   uint32_t session_timeout_sec_ = 60;
+  uint32_t max_clients_per_session_ = 4;
+  uint32_t max_total_kbps_ = 0;  // 0 = unlimited
 };
 
 }  // namespace streamsight::ffmpeg

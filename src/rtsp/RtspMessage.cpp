@@ -484,6 +484,17 @@ int RtspRequest::BuildServerErrorRes(const char* buf, int buf_size) {
   return (int)strlen(buf);
 }
 
+int RtspRequest::BuildServiceUnavailableRes(const char* buf, int buf_size) {
+  memset((void*)buf, 0, buf_size);
+  snprintf((char*)buf, buf_size,
+           "RTSP/1.0 503 Service Unavailable\r\n"
+           "CSeq: %u\r\n"
+           "\r\n",
+           this->GetCSeq());
+
+  return (int)strlen(buf);
+}
+
 int RtspRequest::BuildUnsupportedRes(const char* buf, int buf_size) {
   memset((void*)buf, 0, buf_size);
   snprintf((char*)buf, buf_size,

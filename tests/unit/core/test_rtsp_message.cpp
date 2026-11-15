@@ -126,6 +126,21 @@ TEST(RtspRequest, ParsesGetParameter) {
   EXPECT_EQ(request.GetMethod(), RtspRequest::GET_PARAMETER);
 }
 
+TEST(RtspRequest, BuildsServiceUnavailableRes) {
+  RtspRequest request;
+  ASSERT_TRUE(ParseAll(
+      "DESCRIBE rtsp://127.0.0.1:8554/live RTSP/1.0\r\n"
+      "CSeq: 11\r\n"
+      "Accept: application/sdp\r\n"
+      "\r\n",
+      request));
+  char buf[512] = {0};
+  const int n = request.BuildServiceUnavailableRes(buf, sizeof(buf));
+  ASSERT_GT(n, 0);
+  EXPECT_NE(nullptr, strstr(buf, "RTSP/1.0 503"));
+  EXPECT_NE(nullptr, strstr(buf, "CSeq: 11"));
+}
+
 TEST(RtspRequest, ParsesQuotedDigestAuthorizationResponse) {
   RtspRequest request;
   ASSERT_TRUE(ParseAll(

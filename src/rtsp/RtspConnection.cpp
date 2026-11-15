@@ -4,7 +4,9 @@
 #include "MediaSource.h"
 #include "RtcpMessage.h"
 #include "RtspServer.h"
+#include "net/Logger.h"
 #include "net/SocketUtil.h"
+#include "observe/MetricsRegistry.h"
 
 #define USER_AGENT "-_-"
 #define RTSP_DEBUG 0
@@ -255,6 +257,25 @@ void RtspConnection::HandleCmdDescribe() {
   if (!rtsp || !media_session) {
     size = rtsp_request_->BuildNotFoundRes(res.get(), 4096);
   } else {
+    // Admission control: client-count and total-bandwidth gates.
+    auto rtsp_server = std::dynamic_pointer_cast<RtspServer>(rtsp);
+    const uint32_t cur_clients = media_session->GetNumClient();
+    const uint32_t total_kbps =
+        rtsp_server ? rtsp_server->GetTotalOutputKbps() : 0;
+    if (rtsp_server &&
+        !RtspServer::AdmitClient(
+            cur_clients, rtsp_server->max_clients_per_session(), total_kbps,
+            rtsp_server->max_total_kbps())) {
+      streamsight::observe::MetricsRegistry::Instance().IncCounter(
+          "admission", "rejections");
+      LOG_INFO("rtsp describe rejected: clients=%u/%u kbps=%u/%u",
+               cur_clients, rtsp_server->max_clients_per_session(),
+               total_kbps, rtsp_server->max_total_kbps());
+      size = rtsp_request_->BuildServiceUnavailableRes(res.get(), 4096);
+      SendRtspMessage(res, size);
+      return;
+    }
+
     session_id_ = media_session->GetMediaSessionId();
     media_session->AddClient(this->GetSocket(), rtp_conn_);
 
