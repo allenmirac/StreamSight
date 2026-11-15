@@ -87,6 +87,26 @@ class RtpConnection {
   uint64_t GetBackpressureDropCount() const { return backpressure_drop_count_; }
   uint64_t GetUdpDropCount() const { return udp_drop_count_; }
 
+  // Per-channel derived rates over the last sample window.
+  struct RateStats {
+    uint32_t kbps = 0;
+    uint32_t fps = 0;
+    uint32_t pps = 0;
+  };
+
+  // Compute rates from counter deltas since the previous call and refresh
+  // the baseline. First call after (re)start reports zeros.
+  RateStats SampleRates(MediaChannelId channel_id);
+
+  // Test hook: add raw counters as if traffic had flown.
+  void InjectStatsForTest(MediaChannelId channel_id, uint32_t octets,
+                          uint32_t packets, uint32_t frames);
+
+  // Returns true (and marks closed) when the write queue has been at >=90%
+  // capacity for 5 consecutive checks. Each below-threshold call resets the
+  // streak.
+  bool CheckWatermarkKick(size_t pending_packets, int capacity);
+
   int GetId() const;
 
   bool HasKeyFrame() const { return has_key_frame_; }
@@ -124,6 +144,10 @@ class RtpConnection {
   void StopRtcpTimer();
   void OnRtcpTimer();
 
+  void StartStatsTimer();
+  void StopStatsTimer();
+  void OnStatsTimer();
+
   // Prefix for the per-connection, per-channel RTCP gauges. Built from the
   // object address so concurrent connections do not share keys; the
   // destructor removes every key with this prefix.
@@ -160,6 +184,14 @@ class RtpConnection {
   RtcpStats rtcp_stats_[MAX_MEDIA_CHANNEL];
 
   streamsight::net::TimerId rtcp_timer_id_ = 0;
+  streamsight::net::TimerId stats_timer_id_ = 0;
+
+  // Rate-sampling baselines and frame counters, per media channel.
+  uint32_t last_octets_[MAX_MEDIA_CHANNEL] = {0};
+  uint32_t last_packets_[MAX_MEDIA_CHANNEL] = {0};
+  uint32_t last_frames_[MAX_MEDIA_CHANNEL] = {0};
+  uint32_t frame_count_[MAX_MEDIA_CHANNEL] = {0};
+  int high_watermark_ticks_ = 0;
 };
 
 }  // namespace streamsight::rtsp

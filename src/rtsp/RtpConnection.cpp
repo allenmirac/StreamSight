@@ -15,6 +15,9 @@ using namespace streamsight::net;
 // RTCP SR interval in milliseconds
 static const uint32_t kRtcpIntervalMs = 5000;
 
+// Rate-sampling interval in milliseconds
+static const uint32_t kStatsIntervalMs = 1000;
+
 RtpConnection::RtpConnection(std::weak_ptr<TcpConnection> rtsp_connection)
     : rtsp_connection_(rtsp_connection) {
   std::random_device rd;
@@ -41,6 +44,7 @@ RtpConnection::RtpConnection(std::weak_ptr<TcpConnection> rtsp_connection)
 
 RtpConnection::~RtpConnection() {
   StopRtcpTimer();
+  StopStatsTimer();
 
   // Drop this connection's RTCP gauges. Keys embed the object address, so
   // leaving them behind would leak one set per client and serve stale values
@@ -50,6 +54,14 @@ RtpConnection::~RtpConnection() {
   for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
     metrics.RemovePrefix("rtcp." + RtcpMetricPrefix(chn) + "_");
   }
+  // Drop this connection's session stats gauges (same key convention as
+  // OnStatsTimer: scope "session", name "<sid>.client.<ip>_<port>.").
+  uint64_t sid = 0;
+  if (auto conn = rtsp_connection_.lock()) {
+    sid = ((RtspConnection*)conn.get())->GetMediaSessionId();
+  }
+  metrics.RemovePrefix("session." + std::to_string(sid) + ".client." +
+                       rtsp_ip_ + "_" + std::to_string(rtsp_port_) + ".");
 
   for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
     if (rtpfd_[chn] > 0) {
@@ -81,6 +93,43 @@ bool RtpConnection::ShouldDropUntilKeyFrame(uint8_t frame_type) {
   }
   backpressure_drop_count_ += 1;
   return true;
+}
+
+RtpConnection::RateStats RtpConnection::SampleRates(MediaChannelId channel_id) {
+  RateStats out;
+  const auto& info = media_channel_info_[channel_id];
+  out.kbps = (info.octet_count - last_octets_[channel_id]) * 8 / 1000;
+  out.pps = info.packet_count - last_packets_[channel_id];
+  out.fps = frame_count_[channel_id] - last_frames_[channel_id];
+  last_octets_[channel_id] = info.octet_count;
+  last_packets_[channel_id] = info.packet_count;
+  last_frames_[channel_id] = frame_count_[channel_id];
+  return out;
+}
+
+void RtpConnection::InjectStatsForTest(MediaChannelId channel_id,
+                                       uint32_t octets, uint32_t packets,
+                                       uint32_t frames) {
+  media_channel_info_[channel_id].octet_count += octets;
+  media_channel_info_[channel_id].packet_count += packets;
+  frame_count_[channel_id] += frames;
+}
+
+bool RtpConnection::CheckWatermarkKick(size_t pending, int capacity) {
+  if (capacity <= 0 || pending * 10 < (size_t)capacity * 9) {
+    high_watermark_ticks_ = 0;
+    return false;
+  }
+  high_watermark_ticks_ += 1;
+  if (high_watermark_ticks_ >= 5) {
+    Teardown();
+    auto conn = rtsp_connection_.lock();
+    if (conn) {
+      conn->Disconnect();
+    }
+    return true;
+  }
+  return false;
 }
 
 bool RtpConnection::SetupRtpOverTcp(MediaChannelId channel_id,
@@ -214,6 +263,7 @@ void RtpConnection::PlayWithReplay(const std::vector<CachedPacket>& replay) {
       }
     }
     StartRtcpTimer();
+    StartStatsTimer();
   });
 }
 
@@ -225,12 +275,14 @@ void RtpConnection::Record() {
     }
   }
   StartRtcpTimer();
+  StartStatsTimer();
 }
 
 void RtpConnection::Teardown() {
   if (!is_closed_) {
     is_closed_ = true;
     StopRtcpTimer();
+    StopStatsTimer();
     for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
       media_channel_info_[chn].is_play = false;
       media_channel_info_[chn].is_record = false;
@@ -313,6 +365,10 @@ void RtpConnection::DoSendRtpPacket(MediaChannelId channel_id, RtpPacket pkt) {
     media_channel_info_[channel_id].octet_count +=
         (pkt.size - 4);  // payload only
     media_channel_info_[channel_id].packet_count += 1;
+    if (pkt.last != 0) {
+      // Marker packet terminates an access unit: count one frame.
+      frame_count_[channel_id] += 1;
+    }
   }
 }
 
@@ -448,6 +504,82 @@ void RtpConnection::StopRtcpTimer() {
     rtsp_conn->task_scheduler_->RemoveTimer(rtcp_timer_id_);
   }
   rtcp_timer_id_ = 0;
+}
+
+// ─── 1s rate sampling and watermark gauges ────────────────────────────────
+
+void RtpConnection::StartStatsTimer() {
+  if (stats_timer_id_ != 0) return;  // already running
+
+  auto conn = rtsp_connection_.lock();
+  if (!conn) return;
+
+  RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
+  stats_timer_id_ = rtsp_conn->task_scheduler_->AddTimer(
+      [this]() -> bool {
+        this->OnStatsTimer();
+        return !this->is_closed_;
+      },
+      kStatsIntervalMs);
+}
+
+void RtpConnection::StopStatsTimer() {
+  if (stats_timer_id_ == 0) return;
+
+  auto conn = rtsp_connection_.lock();
+  if (conn) {
+    RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
+    rtsp_conn->task_scheduler_->RemoveTimer(stats_timer_id_);
+  }
+  stats_timer_id_ = 0;
+}
+
+void RtpConnection::OnStatsTimer() {
+  streamsight::observe::MetricsRegistry& metrics =
+      streamsight::observe::MetricsRegistry::Instance();
+
+  RtspConnection* rtsp_conn = nullptr;
+  auto conn = rtsp_connection_.lock();
+  if (conn) {
+    rtsp_conn = (RtspConnection*)conn.get();
+  }
+
+  // SetGauge key = scope + "." + name (MetricsRegistry::MakeKey), so with
+  // scope "session" the name must NOT repeat the leading "session.".
+  // Underscore joins ip and port so the key splits unambiguously on '.'
+  // (IPv4 addresses contain dots).
+  const std::string name_prefix =
+      std::to_string(rtsp_conn ? rtsp_conn->GetMediaSessionId() : 0) +
+      ".client." + rtsp_ip_ + "_" + std::to_string(rtsp_port_) + ".";
+
+  uint32_t total_kbps = 0;
+  for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
+    if (!media_channel_info_[chn].is_setup) continue;
+    RateStats rates = SampleRates(static_cast<MediaChannelId>(chn));
+    total_kbps += rates.kbps;
+    if (rates.fps > 0 || rates.pps > 0) {
+      metrics.SetGauge("session", name_prefix + "fps", rates.fps);
+      metrics.SetGauge("session", name_prefix + "pps", rates.pps);
+    }
+  }
+
+  metrics.SetGauge("session", name_prefix + "output_kbps", total_kbps);
+  metrics.SetGauge("session", name_prefix + "backpressure_drops",
+                   (double)backpressure_drop_count_);
+  metrics.SetGauge("session", name_prefix + "udp_drops",
+                   (double)udp_drop_count_);
+  if (conn && transport_mode_ == RTP_OVER_TCP) {
+    const size_t pending = conn->GetPendingWritePackets();
+    metrics.SetGauge("session", name_prefix + "watermark",
+                     pending * 100.0 / 500);
+    CheckWatermarkKick(pending, 500);
+  }
+  if (rtcp_stats_[channel_0].valid) {
+    metrics.SetGauge("session", name_prefix + "fraction_lost",
+                     rtcp_stats_[channel_0].fraction_lost);
+    metrics.SetGauge("session", name_prefix + "rtt_us",
+                     rtcp_stats_[channel_0].rtt_us);
+  }
 }
 
 void RtpConnection::OnRtcpTimer() {

@@ -202,3 +202,40 @@ TEST(RtpConnectionBackpressure, DropCounterAccumulates) {
   conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P);
   EXPECT_EQ(2u, conn->GetBackpressureDropCount());
 }
+
+TEST(RtpConnectionStats, SampleRatesComputesDelta) {
+  auto conn = MakeBareRtpConnection();
+
+  // Prime the baseline: first sample reports zeros.
+  auto first = conn->SampleRates(streamsight::rtsp::channel_0);
+  EXPECT_EQ(0u, first.kbps);
+
+  // Simulate one sample window of traffic.
+  conn->InjectStatsForTest(streamsight::rtsp::channel_0,
+                           /*octets=*/100000, /*packets=*/100, /*frames=*/25);
+
+  auto second = conn->SampleRates(streamsight::rtsp::channel_0);
+  EXPECT_EQ(25u, second.fps);
+  EXPECT_EQ(100u, second.pps);
+  EXPECT_EQ(800u, second.kbps);  // 100000 bytes/s = 800 kbit/s
+}
+
+TEST(RtpConnectionStats, WatermarkKickAfterSustainedHighWater) {
+  const int kCapacity = 500;
+
+  // 4 consecutive ticks at >=90%: not enough, still alive.
+  auto conn = MakeBareRtpConnection();
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_FALSE(conn->CheckWatermarkKick(460, kCapacity));
+  }
+  // 5th consecutive tick at >=90%: kicked.
+  EXPECT_TRUE(conn->CheckWatermarkKick(460, kCapacity));
+  EXPECT_TRUE(conn->IsClosed());
+
+  // A tick below the watermark clears the streak.
+  auto conn2 = MakeBareRtpConnection();
+  for (int i = 0; i < 4; ++i) conn2->CheckWatermarkKick(460, kCapacity);
+  EXPECT_FALSE(conn2->CheckWatermarkKick(100, kCapacity));
+  EXPECT_FALSE(conn2->CheckWatermarkKick(460, kCapacity));  // streak restarted
+  EXPECT_FALSE(conn2->IsClosed());
+}
