@@ -27,7 +27,11 @@ class RtspServer : public Rtsp, public streamsight::net::TcpServer {
                  AVFrame frame);
 
   // Enable the idle-connection reaper. 0 disables it. Call before Start().
-  void SetSessionTimeoutSec(uint32_t sec) { session_timeout_sec_ = sec; }
+  // Clamped so the internal millisecond arithmetic cannot wrap.
+  void SetSessionTimeoutSec(uint32_t sec) {
+    const uint32_t kMaxSec = UINT32_MAX / 1000u;
+    session_timeout_sec_ = sec > kMaxSec ? kMaxSec : sec;
+  }
 
   // Admission-control limits. Call before serving clients.
   void SetMaxClientsPerSession(uint32_t n) { max_clients_per_session_ = n; }

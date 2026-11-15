@@ -495,6 +495,9 @@ void RtpConnection::OnRtcpPacket(MediaChannelId channel_hint,
 
 void RtpConnection::StartRtcpTimer() {
   if (rtcp_timer_id_ != 0) return;  // already running
+  // A teardown can happen mid-PLAY (e.g. a fatal send error during GOP
+  // replay); do not resurrect timers for a closed connection.
+  if (is_closed_) return;
 
   auto conn = rtsp_connection_.lock();
   if (!conn) return;
@@ -532,6 +535,8 @@ void RtpConnection::StopRtcpTimer() {
 
 void RtpConnection::StartStatsTimer() {
   if (stats_timer_id_ != 0) return;  // already running
+  // Do not start sampling for a connection already torn down mid-PLAY.
+  if (is_closed_) return;
 
   auto conn = rtsp_connection_.lock();
   if (!conn) return;
