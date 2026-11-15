@@ -35,6 +35,9 @@ class BufferWriter {
 
   uint32_t Size() const { return (uint32_t)buffer_.size(); }
 
+  // Maximum number of queued packets (backpressure watermark denominator).
+  int Capacity() const { return max_queue_length_; }
+
  private:
   typedef struct {
     std::shared_ptr<char> data;

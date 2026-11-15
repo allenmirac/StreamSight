@@ -215,3 +215,19 @@ TEST(BufferWriter, FailedSendKeepsPacketQueued) {
 
   ::close(fds[0]);
 }
+
+TEST(BufferWriter, SizeAndCapacityReflectQueueState) {
+  BufferWriter writer(3);
+  EXPECT_EQ(0u, writer.Size());
+  EXPECT_EQ(3, writer.Capacity());
+
+  char payload[16] = {0};
+  EXPECT_TRUE(writer.Append(payload, sizeof(payload)));
+  EXPECT_EQ(1u, writer.Size());
+  EXPECT_TRUE(writer.Append(payload, sizeof(payload)));
+  EXPECT_TRUE(writer.Append(payload, sizeof(payload)));
+  EXPECT_EQ(3u, writer.Size());
+  // Queue is full: Append must be rejected, size stays capped.
+  EXPECT_FALSE(writer.Append(payload, sizeof(payload)));
+  EXPECT_EQ(3u, writer.Size());
+}

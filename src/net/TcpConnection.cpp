@@ -54,6 +54,31 @@ void TcpConnection::Send(const char* data, uint32_t size) {
   }
 }
 
+TcpConnection::SendResult TcpConnection::SendWithStatus(const char* data,
+                                                        uint32_t size) {
+  if (is_closed_) {
+    return SendResult::kClosed;
+  }
+
+  bool appended = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    appended = write_buffer_->Append(data, size);
+  }
+
+  if (!appended) {
+    return SendResult::kBackpressure;
+  }
+
+  this->HandleWrite();
+  return SendResult::kOk;
+}
+
+size_t TcpConnection::GetPendingWritePackets() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return write_buffer_->Size();
+}
+
 void TcpConnection::Disconnect() {
   std::lock_guard<std::mutex> lock(mutex_);
   auto conn = shared_from_this();
