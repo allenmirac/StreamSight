@@ -6,7 +6,9 @@
 #include <memory>
 #include <vector>
 
+#include "net/TcpConnection.h"
 #include "rtsp/H264Source.h"
+#include "rtsp/RtpConnection.h"
 #include "rtsp/RtcpMessage.h"
 #include "rtsp/rtp.h"
 
@@ -167,4 +169,36 @@ TEST(RtcpMessage, BuildsSenderReport) {
   EXPECT_EQ(ntohl(sr.pkt_count), 7u);
   EXPECT_EQ(ntohl(sr.octet_count), 1400u);
   EXPECT_GT(GetNtpTimestamp() >> 32, 2208988800ULL);
+}
+
+namespace {
+
+std::shared_ptr<streamsight::rtsp::RtpConnection> MakeBareRtpConnection() {
+  return std::make_shared<streamsight::rtsp::RtpConnection>(
+      std::weak_ptr<streamsight::net::TcpConnection>());
+}
+
+}  // namespace
+
+TEST(RtpConnectionBackpressure, DropsUntilKeyFrameThenRecovers) {
+  auto conn = MakeBareRtpConnection();
+
+  // Initially nothing is dropped.
+  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
+
+  conn->SetDropUntilKeyFrame();
+  // While shedding, non-key frames are dropped...
+  EXPECT_TRUE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
+  EXPECT_TRUE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_B));
+  // ...and the first key frame clears the drop state (recovery).
+  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_I));
+  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
+}
+
+TEST(RtpConnectionBackpressure, DropCounterAccumulates) {
+  auto conn = MakeBareRtpConnection();
+  conn->SetDropUntilKeyFrame();
+  conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P);
+  conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P);
+  EXPECT_EQ(2u, conn->GetBackpressureDropCount());
 }

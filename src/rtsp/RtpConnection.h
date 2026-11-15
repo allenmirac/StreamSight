@@ -80,6 +80,13 @@ class RtpConnection {
 
   bool IsClosed() const { return is_closed_; }
 
+  // Backpressure shedding gate: true when this packet should be skipped
+  // because the write queue was full. The first key frame clears the state.
+  bool ShouldDropUntilKeyFrame(uint8_t frame_type);
+  void SetDropUntilKeyFrame() { drop_until_key_frame_ = true; }
+  uint64_t GetBackpressureDropCount() const { return backpressure_drop_count_; }
+  uint64_t GetUdpDropCount() const { return udp_drop_count_; }
+
   int GetId() const;
 
   bool HasKeyFrame() const { return has_key_frame_; }
@@ -127,13 +134,16 @@ class RtpConnection {
 
   std::weak_ptr<streamsight::net::TcpConnection> rtsp_connection_;
   std::string rtsp_ip_;
-  uint16_t rtsp_port_;
+  uint16_t rtsp_port_ = 0;
 
   TransportMode transport_mode_;
   bool is_multicast_ = false;
 
   bool is_closed_ = false;
   bool has_key_frame_ = false;
+  bool drop_until_key_frame_ = false;
+  uint64_t backpressure_drop_count_ = 0;
+  uint64_t udp_drop_count_ = 0;
 
   uint8_t frame_type_ = 0;
   uint16_t local_rtp_port_[MAX_MEDIA_CHANNEL];

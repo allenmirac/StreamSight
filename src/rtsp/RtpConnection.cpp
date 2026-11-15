@@ -30,9 +30,13 @@ RtpConnection::RtpConnection(std::weak_ptr<TcpConnection> rtsp_connection)
     media_channel_info_[chn].rtp_header.ssrc = htonl(rd());
   }
 
+  // A null weak_ptr yields a bare instance (used by unit tests); ip/port
+  // stay empty in that case.
   auto conn = rtsp_connection_.lock();
-  rtsp_ip_ = conn->GetIp();
-  rtsp_port_ = conn->GetPort();
+  if (conn) {
+    rtsp_ip_ = conn->GetIp();
+    rtsp_port_ = conn->GetPort();
+  }
 }
 
 RtpConnection::~RtpConnection() {
@@ -65,6 +69,18 @@ int RtpConnection::GetId() const {
   }
   RtspConnection* rtspConn = (RtspConnection*)conn.get();
   return rtspConn->GetId();
+}
+
+bool RtpConnection::ShouldDropUntilKeyFrame(uint8_t frame_type) {
+  if (!drop_until_key_frame_) {
+    return false;
+  }
+  if (frame_type == VIDEO_FRAME_I || frame_type == 0) {
+    drop_until_key_frame_ = false;
+    return false;
+  }
+  backpressure_drop_count_ += 1;
+  return true;
 }
 
 bool RtpConnection::SetupRtpOverTcp(MediaChannelId channel_id,
@@ -275,6 +291,14 @@ void RtpConnection::SetRtpHeader(MediaChannelId channel_id, RtpPacket pkt) {
 }
 
 void RtpConnection::DoSendRtpPacket(MediaChannelId channel_id, RtpPacket pkt) {
+  if ((media_channel_info_[channel_id].is_play ||
+       media_channel_info_[channel_id].is_record) &&
+      has_key_frame_) {
+    if (ShouldDropUntilKeyFrame(pkt.type)) {
+      return;  // shedding: skip until the next key frame
+    }
+  }
+
   SetFrameType(pkt.type);
   SetRtpHeader(channel_id, pkt);
   if ((media_channel_info_[channel_id].is_play ||
@@ -320,7 +344,11 @@ int RtpConnection::SendRtpOverTcp(MediaChannelId channel_id, RtpPacket pkt) {
   rtpPktPtr[2] = (char)(((pkt.size - 4) & 0xFF00) >> 8);
   rtpPktPtr[3] = (char)((pkt.size - 4) & 0xFF);
 
-  conn->Send((char*)rtpPktPtr, pkt.size);
+  const auto result = conn->SendWithStatus((char*)rtpPktPtr, pkt.size);
+  if (result == TcpConnection::SendResult::kBackpressure) {
+    SetDropUntilKeyFrame();
+    return -1;
+  }
   return pkt.size;
 }
 
@@ -332,6 +360,13 @@ int RtpConnection::SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt) {
              sizeof(struct sockaddr_in));
 
   if (ret < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+      // Kernel UDP buffer full: transient congestion, count and drop this
+      // packet instead of tearing down the session.
+      udp_drop_count_ += 1;
+      SetDropUntilKeyFrame();
+      return -1;
+    }
     Teardown();
     return -1;
   }
