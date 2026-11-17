@@ -105,6 +105,24 @@ ctest 为每个用例设置 60 秒超时，测试发现超时为 30 秒。
 | `ReaperDisconnectsSilentClient` | 静默客户端在超时后被收割、`GetNumClient()` 归零 |
 | `ReaperKeepsActiveClient` | 持续 GET_PARAMETER 保活不被收割，停止保活后被收割 |
 
+### 3.2.1 慢客户端背压端到端（tc，不注册进 ctest）
+
+`scripts/run_tc_backpressure.sh` 在用户+网络命名空间（`unshare -rn`，无需 root）中
+启动真实服务和两个 RTSP 客户端，用 `tc netem` 只对慢客户端的目标端口限速：
+慢客户端 `SO_RCVBUF` 很小且握手后不读数据，写队列水位升到 100% 后被踢出；
+同时快客户端持续收流、不受影响。脚本还会轮询 `/api/v1/rtsp/sessions`
+打印水位与背压丢包数，便于观察。
+
+需要 1080p 测试视频（默认 `pic/perf_1080p30.mp4`，可用 `INPUT=` 覆盖）：
+
+```bash
+BINARY=./build-release/bin/streamsight \
+INPUT=pic/perf_1080p30.mp4 scripts/run_tc_backpressure.sh
+```
+
+预期输出：水位从 ~16% 爬升到 100%、`backpressure_drops` 持续增加、
+慢客户端约 7s 被踢出、快客户端仍在接收数据，最后打印 `RESULT: PASS`。
+
 ### 3.3 AI 与特效（`test_ai_core`）
 
 | 测试文件 | 被测组件 | 用例数 | 覆盖要点 |
