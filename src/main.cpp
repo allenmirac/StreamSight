@@ -59,7 +59,7 @@ static std::map<std::string, std::string> ParseArgs(int argc, char** argv) {
   args["time-window-ms"] = "0";
   args["eventloop-threads"] = "2";
   args["enable-audio"] = "1";
-  args["pace-fps"] = "-1";  // -1 = auto (pace file sources at --fps)
+  args["pace-fps"] = "-1";         // -1 = auto (pace file sources at --fps)
   args["session-timeout"] = "60";  // seconds; 0 disables idle-session reaping
   args["max-clients-per-session"] = "4";
   args["max-total-kbps"] = "0";  // 0 = unlimited

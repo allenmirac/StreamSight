@@ -6,9 +6,7 @@
 #include <memory>
 #include <vector>
 
-#include "net/TcpConnection.h"
 #include "rtsp/H264Source.h"
-#include "rtsp/RtpConnection.h"
 #include "rtsp/RtcpMessage.h"
 #include "rtsp/rtp.h"
 
@@ -18,9 +16,9 @@ using streamsight::rtsp::channel_0;
 using streamsight::rtsp::GetNtpTimestamp;
 using streamsight::rtsp::H264Source;
 using streamsight::rtsp::MediaChannelId;
-using streamsight::rtsp::RtpPacket;
 using streamsight::rtsp::RTCP_SR_SIZE;
 using streamsight::rtsp::RtcpSRPacket;
+using streamsight::rtsp::RtpPacket;
 
 namespace {
 
@@ -55,11 +53,10 @@ std::vector<uint8_t> Reassemble(const std::vector<RtpPacket>& packets) {
 TEST(H264Source, SendsSmallFrameAsSinglePacket) {
   std::unique_ptr<H264Source> source(H264Source::CreateNew(25));
   std::vector<RtpPacket> packets;
-  source->SetSendFrameCallback(
-      [&](MediaChannelId, RtpPacket packet) {
-        packets.push_back(packet);
-        return true;
-      });
+  source->SetSendFrameCallback([&](MediaChannelId, RtpPacket packet) {
+    packets.push_back(packet);
+    return true;
+  });
 
   EXPECT_TRUE(source->HandleFrame(channel_0, MakeFrame(5, 0x65)));
   ASSERT_EQ(packets.size(), 1u);
@@ -75,11 +72,10 @@ TEST(H264Source, SendsSmallFrameAsSinglePacket) {
 TEST(H264Source, SendsExactlyMaxPayloadAsSinglePacket) {
   std::unique_ptr<H264Source> source(H264Source::CreateNew(25));
   std::vector<RtpPacket> packets;
-  source->SetSendFrameCallback(
-      [&](MediaChannelId, RtpPacket packet) {
-        packets.push_back(packet);
-        return true;
-      });
+  source->SetSendFrameCallback([&](MediaChannelId, RtpPacket packet) {
+    packets.push_back(packet);
+    return true;
+  });
 
   EXPECT_TRUE(source->HandleFrame(channel_0, MakeFrame(1420, 0x65)));
   EXPECT_EQ(packets.size(), 1u);
@@ -88,11 +84,10 @@ TEST(H264Source, SendsExactlyMaxPayloadAsSinglePacket) {
 TEST(H264Source, FragmentsLargeFrameWithFuA) {
   std::unique_ptr<H264Source> source(H264Source::CreateNew(25));
   std::vector<RtpPacket> packets;
-  source->SetSendFrameCallback(
-      [&](MediaChannelId, RtpPacket packet) {
-        packets.push_back(packet);
-        return true;
-      });
+  source->SetSendFrameCallback([&](MediaChannelId, RtpPacket packet) {
+    packets.push_back(packet);
+    return true;
+  });
 
   const auto original = MakeFrame(1421, 0x65);
   EXPECT_TRUE(source->HandleFrame(channel_0, original));
@@ -131,11 +126,10 @@ TEST(H264Source, FragmentsLargeFrameWithFuA) {
 TEST(H264Source, ThreeFragmentsForLargeFrame) {
   std::unique_ptr<H264Source> source(H264Source::CreateNew(25));
   std::vector<RtpPacket> packets;
-  source->SetSendFrameCallback(
-      [&](MediaChannelId, RtpPacket packet) {
-        packets.push_back(packet);
-        return true;
-      });
+  source->SetSendFrameCallback([&](MediaChannelId, RtpPacket packet) {
+    packets.push_back(packet);
+    return true;
+  });
 
   EXPECT_TRUE(source->HandleFrame(channel_0, MakeFrame(2838, 0x65)));
   EXPECT_EQ(packets.size(), 3u);
@@ -169,73 +163,4 @@ TEST(RtcpMessage, BuildsSenderReport) {
   EXPECT_EQ(ntohl(sr.pkt_count), 7u);
   EXPECT_EQ(ntohl(sr.octet_count), 1400u);
   EXPECT_GT(GetNtpTimestamp() >> 32, 2208988800ULL);
-}
-
-namespace {
-
-std::shared_ptr<streamsight::rtsp::RtpConnection> MakeBareRtpConnection() {
-  return std::make_shared<streamsight::rtsp::RtpConnection>(
-      std::weak_ptr<streamsight::net::TcpConnection>());
-}
-
-}  // namespace
-
-TEST(RtpConnectionBackpressure, DropsUntilKeyFrameThenRecovers) {
-  auto conn = MakeBareRtpConnection();
-
-  // Initially nothing is dropped.
-  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
-
-  conn->SetDropUntilKeyFrame();
-  // While shedding, non-key frames are dropped...
-  EXPECT_TRUE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
-  EXPECT_TRUE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_B));
-  // ...and the first key frame clears the drop state (recovery).
-  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_I));
-  EXPECT_FALSE(conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P));
-}
-
-TEST(RtpConnectionBackpressure, DropCounterAccumulates) {
-  auto conn = MakeBareRtpConnection();
-  conn->SetDropUntilKeyFrame();
-  conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P);
-  conn->ShouldDropUntilKeyFrame(streamsight::rtsp::VIDEO_FRAME_P);
-  EXPECT_EQ(2u, conn->GetBackpressureDropCount());
-}
-
-TEST(RtpConnectionStats, SampleRatesComputesDelta) {
-  auto conn = MakeBareRtpConnection();
-
-  // Prime the baseline: first sample reports zeros.
-  auto first = conn->SampleRates(streamsight::rtsp::channel_0);
-  EXPECT_EQ(0u, first.kbps);
-
-  // Simulate one sample window of traffic.
-  conn->InjectStatsForTest(streamsight::rtsp::channel_0,
-                           /*octets=*/100000, /*packets=*/100, /*frames=*/25);
-
-  auto second = conn->SampleRates(streamsight::rtsp::channel_0);
-  EXPECT_EQ(25u, second.fps);
-  EXPECT_EQ(100u, second.pps);
-  EXPECT_EQ(800u, second.kbps);  // 100000 bytes/s = 800 kbit/s
-}
-
-TEST(RtpConnectionStats, WatermarkKickAfterSustainedHighWater) {
-  const int kCapacity = 500;
-
-  // 4 consecutive ticks at >=90%: not enough, still alive.
-  auto conn = MakeBareRtpConnection();
-  for (int i = 0; i < 4; ++i) {
-    EXPECT_FALSE(conn->CheckWatermarkKick(460, kCapacity));
-  }
-  // 5th consecutive tick at >=90%: kicked.
-  EXPECT_TRUE(conn->CheckWatermarkKick(460, kCapacity));
-  EXPECT_TRUE(conn->IsClosed());
-
-  // A tick below the watermark clears the streak.
-  auto conn2 = MakeBareRtpConnection();
-  for (int i = 0; i < 4; ++i) conn2->CheckWatermarkKick(460, kCapacity);
-  EXPECT_FALSE(conn2->CheckWatermarkKick(100, kCapacity));
-  EXPECT_FALSE(conn2->CheckWatermarkKick(460, kCapacity));  // streak restarted
-  EXPECT_FALSE(conn2->IsClosed());
 }

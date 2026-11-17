@@ -212,7 +212,7 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 后者描述服务端的编码/推流会话。
 
 数据来自每秒采样一次的内部指标（`session.<sid>.client.<ip>_<port>.<field>`），
-客户端在 DESCRIBE 阶段加入统计，连接断开或被回收后自动消失。
+客户端在 PLAY 后开始产出统计，连接断开或被回收后自动消失。
 
 **响应**
 
@@ -247,20 +247,34 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 | 字段 | 含义 |
 |---|---|
-| `clients` | 该流当前的 RTSP 拉流客户端数 |
-| `output_kbps` | 该客户端（或会话合计）的实时输出码率 |
-| `fps` / `pps` | 帧率 / 包率，按 RTP marker 位统计一帧 |
+| `session_id` | RTSP 媒体会话 ID（JSON 数字） |
+| `clients` | 该流当前的 RTSP 拉流客户端数（会话级聚合） |
+| `client` | 客户端标识，形如 `<ip>_<rtsp_port>`（仅 `client_details` 内） |
+| `output_kbps` | 该客户端（或会话内所有客户端合计）的实时输出码率 |
+| `fps` / `pps` | 帧率 / 包率；按 RTP marker 位统计一帧 |
 | `fraction_lost` / `rtt_us` | 来自客户端 RTCP RR 的丢包率与环回延迟 |
-| `watermark` | TCP interleaved 发送队列水位百分比（队列已积压包数 / 500） |
-| `backpressure_drops` | 因写队列满被丢弃、等待下一个 I 帧的包数 |
+| `watermark` | TCP interleaved 发送队列水位百分比（已积压包数 / 队列容量 500 × 100） |
+| `backpressure_drops` | 进入「丢到下一个 I 帧」状态后丢弃的包数（写队列满触发） |
 | `udp_drops` | UDP 模式下内核发送缓冲满（EAGAIN）丢弃的包数 |
+
+列表接口的每个会话对象包含会话级聚合字段（`session_id`、`clients`、
+`output_kbps`、`backpressure_drops`、`udp_drops`，后三者为该会话所有
+客户端之和），以及逐客户端的 `client_details` 数组；`fps`、`pps`、
+`fraction_lost`、`rtt_us`、`watermark` 只出现在 `client_details` 的元素中。
 
 ---
 
 ## GET /api/v1/rtsp/sessions/:id
 
-返回单个 RTSP 媒体会话的客户端明细，结构为上一接口中单个
-`session` 对象。会话不存在（或尚无存活客户端）时返回 404。
+返回指定 RTSP 媒体会话的客户端明细。响应与列表接口使用同一
+`{"sessions":[...]}` 信封，其中数组只含一个元素（该会话对象），结构
+与上一接口中的单个会话对象相同。
+
+会话不存在（或尚未有存活客户端）时返回 `404`，响应体为：
+
+```json
+{ "error": "Unknown session" }
+```
 
 ---
 

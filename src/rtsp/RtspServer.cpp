@@ -12,6 +12,13 @@ using namespace streamsight::rtsp;
 using namespace streamsight::net;
 using namespace std;
 
+namespace {
+
+constexpr char kOutputKbpsSuffix[] = ".output_kbps";
+constexpr size_t kOutputKbpsSuffixLen = sizeof(kOutputKbpsSuffix) - 1;
+
+}  // namespace
+
 RtspServer::RtspServer(EventLoop* loop) : TcpServer(loop) {}
 
 RtspServer::~RtspServer() {
@@ -35,17 +42,24 @@ bool RtspServer::AdmitClient(uint32_t current_clients, uint32_t max_clients,
 }
 
 uint32_t RtspServer::GetTotalOutputKbps() {
-  const auto snap = streamsight::observe::MetricsRegistry::Instance().Snapshot(
-      "session.");
+  const auto snap =
+      streamsight::observe::MetricsRegistry::Instance().Snapshot("session.");
   uint64_t total = 0;
   for (const auto& kv : snap) {
-    if (kv.first.size() > 12 &&
-        kv.first.compare(kv.first.size() - 12, 12, ".output_kbps") == 0) {
+    if (kv.first.size() > kOutputKbpsSuffixLen &&
+        kv.first.compare(kv.first.size() - kOutputKbpsSuffixLen,
+                         kOutputKbpsSuffixLen, kOutputKbpsSuffix) == 0) {
       total += static_cast<uint64_t>(kv.second);
     }
   }
   const uint64_t kMax = static_cast<uint64_t>(UINT32_MAX);
   return static_cast<uint32_t>(total > kMax ? kMax : total);
+}
+
+void RtspServer::RecordAdmissionRejection(const AdmissionRejectedEvent& event) {
+  streamsight::observe::MetricsRegistry::Instance().IncCounter("admission",
+                                                               "rejections");
+  admission_event_bus_.Publish(event);
 }
 
 bool RtspServer::Start(std::string ip, uint16_t port) {
@@ -54,8 +68,7 @@ bool RtspServer::Start(std::string ip, uint16_t port) {
   }
 
   if (session_timeout_sec_ > 0) {
-    const uint32_t interval_ms =
-        min(session_timeout_sec_ * 1000 / 2, 10000u);
+    const uint32_t interval_ms = min(session_timeout_sec_ * 1000 / 2, 10000u);
     reaper_timer_id_ = event_loop_->AddTimer(
         [this]() -> bool { return this->OnReapTick(); }, interval_ms);
   }
@@ -87,7 +100,7 @@ bool RtspServer::OnReapTick() {
     }
     sched->AddTriggerEvent([tcp_conn, timeout_ms]() {
       auto* conn = static_cast<RtspConnection*>(tcp_conn.get());
-      if (conn->ShouldReap(RtspConnection::NowMsForReaper(), timeout_ms)) {
+      if (conn->ShouldReap(RtspConnection::NowMs(), timeout_ms)) {
         // OnClose() removes the client from MediaSession.
         conn->Disconnect();
       }

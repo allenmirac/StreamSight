@@ -63,6 +63,13 @@ bool ParseSessionMetricKey(const std::string& key, std::string* sid,
   return true;
 }
 
+// Returns the named per-client metric, or 0 when the field was not sampled.
+double FieldOrZero(const std::map<std::string, double>& fields,
+                   const std::string& name) {
+  const auto it = fields.find(name);
+  return it == fields.end() ? 0.0 : it->second;
+}
+
 }  // namespace
 
 std::string StreamApiServer::MediaSessionStatsJson(
@@ -101,21 +108,16 @@ std::string StreamApiServer::MediaSessionStatsJson(
     double udp_drops = 0;
     for (const auto& client : clients) {
       const auto& fields = client.second;
-      auto get = [&fields](const std::string& name) {
-        const auto it = fields.find(name);
-        return it == fields.end() ? 0.0 : it->second;
-      };
-      output_kbps += get("output_kbps");
-      backpressure_drops += get("backpressure_drops");
-      udp_drops += get("udp_drops");
+      output_kbps += FieldOrZero(fields, "output_kbps");
+      backpressure_drops += FieldOrZero(fields, "backpressure_drops");
+      udp_drops += FieldOrZero(fields, "udp_drops");
     }
 
     ss << "{\"session_id\":" << session.first
        << ",\"clients\":" << clients.size()
        << ",\"output_kbps\":" << output_kbps
        << ",\"backpressure_drops\":" << backpressure_drops
-       << ",\"udp_drops\":" << udp_drops
-       << ",\"client_details\":[";
+       << ",\"udp_drops\":" << udp_drops << ",\"client_details\":[";
 
     bool first_client = true;
     for (const auto& client : clients) {
@@ -123,19 +125,16 @@ std::string StreamApiServer::MediaSessionStatsJson(
       first_client = false;
 
       const auto& fields = client.second;
-      auto get = [&fields](const std::string& name) {
-        const auto it = fields.find(name);
-        return it == fields.end() ? 0.0 : it->second;
-      };
       ss << "{\"client\":\"" << EscJson(client.first) << "\""
-         << ",\"output_kbps\":" << get("output_kbps")
-         << ",\"fps\":" << get("fps")
-         << ",\"pps\":" << get("pps")
-         << ",\"fraction_lost\":" << get("fraction_lost")
-         << ",\"rtt_us\":" << get("rtt_us")
-         << ",\"watermark\":" << get("watermark")
-         << ",\"backpressure_drops\":" << get("backpressure_drops")
-         << ",\"udp_drops\":" << get("udp_drops") << "}";
+         << ",\"output_kbps\":" << FieldOrZero(fields, "output_kbps")
+         << ",\"fps\":" << FieldOrZero(fields, "fps")
+         << ",\"pps\":" << FieldOrZero(fields, "pps")
+         << ",\"fraction_lost\":" << FieldOrZero(fields, "fraction_lost")
+         << ",\"rtt_us\":" << FieldOrZero(fields, "rtt_us")
+         << ",\"watermark\":" << FieldOrZero(fields, "watermark")
+         << ",\"backpressure_drops\":"
+         << FieldOrZero(fields, "backpressure_drops")
+         << ",\"udp_drops\":" << FieldOrZero(fields, "udp_drops") << "}";
     }
     ss << "]}";
   }
@@ -444,34 +443,31 @@ bool StreamApiServer::Start() {
   // client RTP output rates, loss and backpressure for RTSP consumers.
 
   // GET /api/v1/rtsp/sessions — every live RTSP media session
-  svr.Get("/api/v1/rtsp/sessions",
-          [](const httplib::Request&, httplib::Response& res) {
-            const auto snapshot =
-                streamsight::observe::MetricsRegistry::Instance().Snapshot(
-                    "session.");
-            res.set_content(StreamApiServer::MediaSessionStatsJson(snapshot),
-                            "application/json");
-          });
+  svr.Get("/api/v1/rtsp/sessions", [](const httplib::Request&,
+                                      httplib::Response& res) {
+    const auto snapshot =
+        streamsight::observe::MetricsRegistry::Instance().Snapshot("session.");
+    res.set_content(StreamApiServer::MediaSessionStatsJson(snapshot),
+                    "application/json");
+  });
 
   // GET /api/v1/rtsp/sessions/{id} — one media session's client details
-  svr.Get(R"(/api/v1/rtsp/sessions/(\d+))",
-          [](const httplib::Request& req, httplib::Response& res) {
-            const std::string id = req.matches[1];
-            const auto snapshot =
-                streamsight::observe::MetricsRegistry::Instance().Snapshot(
-                    "session.");
-            const std::string body =
-                StreamApiServer::MediaSessionStatsJson(snapshot, id);
-            // Empty sessions array means the id is unknown (or has no live
-            // clients yet).
-            if (body.find("\"session_id\":") == std::string::npos) {
-              res.status = 404;
-              res.set_content("{\"error\":\"Unknown session\"}",
-                              "application/json");
-              return;
-            }
-            res.set_content(body, "application/json");
-          });
+  svr.Get(R"(/api/v1/rtsp/sessions/(\d+))", [](const httplib::Request& req,
+                                               httplib::Response& res) {
+    const std::string id = req.matches[1];
+    const auto snapshot =
+        streamsight::observe::MetricsRegistry::Instance().Snapshot("session.");
+    const std::string body =
+        StreamApiServer::MediaSessionStatsJson(snapshot, id);
+    // Empty sessions array means the id is unknown (or has no live
+    // clients yet).
+    if (body.find("\"session_id\":") == std::string::npos) {
+      res.status = 404;
+      res.set_content("{\"error\":\"Unknown session\"}", "application/json");
+      return;
+    }
+    res.set_content(body, "application/json");
+  });
 
   // ── V1 Session routes ─────────────────────────────────────────────────
 

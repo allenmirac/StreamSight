@@ -10,13 +10,13 @@ FFmpeg/OpenCV 的环境中构建和运行：
 
 | ctest 目标 | 测试源码 | 外部依赖 | ctest 标签 | 用例数 |
 |---|---|---|---|---|
-| `test_core` | `tests/unit/core/` | 无（仅 GoogleTest） | `fast;tsan` | 152 |
+| `test_core` | `tests/unit/core/` | 无（仅 GoogleTest） | `fast;tsan` | 165 |
 | `test_rtsp_integration` | `tests/integration/` | 无（仅 GoogleTest） | `heavy;tsan` | 7 |
 | `test_ai_core` | `tests/unit/ai/` | OpenCV | `heavy` | 24 |
 | `test_ffmpeg` | `tests/unit/ffmpeg/` | FFmpeg + OpenCV | `heavy` | 32 |
-| `test_api` | `tests/unit/api/` | FFmpeg + OpenCV | `heavy;http` | 7 |
+| `test_api` | `tests/unit/api/` | FFmpeg + OpenCV | `heavy;http` | 11 |
 
-截至 2026-11-14，ctest 共注册 222 个用例。依赖缺失时 CMake 只跳过对应目标：`test_core` 与
+截至 2026-11-17，ctest 共注册 239 个用例。依赖缺失时 CMake 只跳过对应目标：`test_core` 与
 `test_rtsp_integration` 始终构建；`test_ai_core` 需要 OpenCV；`test_ffmpeg` 与 `test_api`
 需要 FFmpeg + OpenCV。
 
@@ -66,14 +66,18 @@ ctest 为每个用例设置 60 秒超时，测试发现超时为 30 秒。
 | 测试文件 | 被测组件 | 用例数 | 覆盖要点 |
 |---|---|---:|---|
 | `test_ring_buffer.cpp` | `net::RingBuffer` | 13 | FIFO、满/空边界、覆盖最旧项、`PushOrDrop` 三种结果、`PruneStale`、关键帧保留、单生产者单消费者并发顺序 |
-| `test_buffer_reader_writer.cpp` | `net::BufferReader` / `BufferWriter` | 12 | BE/LE 整数读写、CRLF 查找、按分隔符提取、扩容、发送队列容量与失败保留 |
+| `test_buffer_reader_writer.cpp` | `net::BufferReader` / `BufferWriter` | 13 | BE/LE 整数读写、CRLF 查找、按分隔符提取、扩容、发送队列容量与失败保留 |
 | `test_timer_queue.cpp` | `net::TimerQueue` | 6 | 一次性/重复定时器、取消、到期顺序、剩余时间 |
 | `test_event_loop.cpp` | `net::EventLoop` / `TcpServer` | 5 | 跨线程触发、提交顺序、退出唤醒、定时器、loopback echo |
-| `test_rtsp_message.cpp` | `rtsp::RtspRequest` | 21 | OPTIONS/DESCRIBE/SETUP/PLAY/TEARDOWN/GET_PARAMETER、三种 Transport、Digest 认证、分片请求、畸形输入、各响应报文构建 |
+| `test_rtsp_message.cpp` | `rtsp::RtspRequest` | 22 | OPTIONS/DESCRIBE/SETUP/PLAY/TEARDOWN/GET_PARAMETER、三种 Transport、Digest 认证、分片请求、畸形输入、各响应报文构建 |
 | `test_h264_parser.cpp` | `rtsp::H264Parser` | 6 | 3/4 字节起始码、连续 NAL、无起始码、尾部填充零 |
 | `test_digest_auth.cpp` | `rtsp::DigestAuthentication` | 4 | RFC 2617 已知向量、参数变化、错误密码 |
 | `test_media_session.cpp` | `rtsp::MediaSession` | 5 | 源增删查、同通道替换、SDP、会话 ID、suffix |
+| `test_session_reaper.cpp` | `rtsp::RtspConnection` 空闲收割 | 2 | 超时边界、`timeout_ms == 0` 禁用、多播与已关闭连接豁免 |
+| `test_rtsp_server.cpp` | `rtsp::RtspServer` | 1 | 客户端数/带宽准入判定、0 表示不限 |
+| `test_rtsp_admission_event.cpp` | `rtsp::RtspServer` 准入事件 | 1 | 拒绝事件经 `EventBus` 发布、字段透传、`admission.rejections` 计数 |
 | `test_rtp_rtcp.cpp` | `H264Source` / `RtcpMessage` | 6 | H.264 单包与 FU-A 分片边界、发送回调失败中断、RTCP SR 布局 |
+| `test_rtp_connection.cpp` | `rtsp::RtpConnection` | 7 | 背压丢弃与关键帧恢复、水位踢出、速率采样、UDP 发送结果分类 |
 | `test_media_sources.cpp` | H.265/AAC/G.711/VP8 source | 8 | H.265 FU 分片、AAC ADTS 剥离与 AU header、G.711 与 VP8 打包、payload type/时钟率 |
 | `test_rtcp_parser.cpp` | `rtcp::RtcpParser` | 9 | SR/RR/SDES/BYE、复合包、多报告块、畸形包、RTT 计算与回绕 |
 | `test_gop_cache.cpp` | `rtsp::GopCache` | 14 | 参数集保留与失效、音频与 GOP 清理、FU-A IDR 组装、多 NAL AU、H.265 参数集排序、快照深拷贝 |

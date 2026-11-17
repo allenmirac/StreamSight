@@ -161,8 +161,8 @@ TEST(MediaSessionStats, HttpEndpointServesStatsAnd404sUnknownIds) {
   // yet, so poll until the first request lands.
   std::unique_ptr<httplib::Result> list;
   for (int attempt = 0; attempt < 100; ++attempt) {
-    list = std::make_unique<httplib::Result>(
-        client.Get("/api/v1/rtsp/sessions"));
+    list =
+        std::make_unique<httplib::Result>(client.Get("/api/v1/rtsp/sessions"));
     if (*list) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }

@@ -61,13 +61,13 @@ int64_t RtspConnection::NowMs() {
       .count();
 }
 
-int64_t RtspConnection::NowMsForReaper() { return NowMs(); }
+void RtspConnection::KeepAlive() {
+  last_keepalive_ms_.store(NowMs());
+}
 
-void RtspConnection::KeepAlive() { last_keepalive_ms_.store(NowMs()); }
-
-bool RtspConnection::ShouldReapForTest(int64_t now_ms, int64_t last_ms,
-                                       uint32_t timeout_ms, bool is_multicast,
-                                       bool is_closed) {
+bool RtspConnection::ShouldReapAt(int64_t now_ms, int64_t last_ms,
+                                  uint32_t timeout_ms, bool is_multicast,
+                                  bool is_closed) {
   if (timeout_ms == 0) {
     return false;
   }
@@ -78,9 +78,9 @@ bool RtspConnection::ShouldReapForTest(int64_t now_ms, int64_t last_ms,
 }
 
 bool RtspConnection::ShouldReap(int64_t now_ms, uint32_t timeout_ms) const {
-  return ShouldReapForTest(
-      now_ms, last_keepalive_ms_.load(), timeout_ms,
-      rtp_conn_ != nullptr && rtp_conn_->IsMulticast(), IsClosed());
+  return ShouldReapAt(now_ms, last_keepalive_ms_.load(), timeout_ms,
+                      rtp_conn_ != nullptr && rtp_conn_->IsMulticast(),
+                      IsClosed());
 }
 
 bool RtspConnection::OnRead(BufferReader& buffer) {
@@ -226,8 +226,8 @@ void RtspConnection::HandleRtcp(BufferReader& buffer) {
   if (buffer.ReadableBytes() < 4) return;
   char* peek = buffer.Peek();
   if (peek[0] == '$') {
-    const uint32_t pkt_size = (static_cast<uint8_t>(peek[2]) << 8) |
-                              static_cast<uint8_t>(peek[3]);
+    const uint32_t pkt_size =
+        (static_cast<uint8_t>(peek[2]) << 8) | static_cast<uint8_t>(peek[3]);
     if (pkt_size + 4 <= buffer.ReadableBytes()) {
       if (rtp_conn_ != nullptr) {
         MediaChannelId hint = channel_0;
@@ -292,10 +292,12 @@ void RtspConnection::HandleCmdDescribe() {
     // closed instead of admitting an unbounded client.
     auto rtsp_server = std::dynamic_pointer_cast<RtspServer>(rtsp);
     if (!rtsp_server) {
-      streamsight::observe::MetricsRegistry::Instance().IncCounter(
-          "admission", "rejections");
-      size = rtsp_request_->BuildServiceUnavailableRes(res.get(), 4096);
-      SendRtspMessage(res, size);
+      AdmissionRejectedEvent event;
+      event.session_id = media_session->GetMediaSessionId();
+      event.client = this->GetIp() + "_" + std::to_string(this->GetPort());
+      event.reason = "server_type";
+      event.current_clients = media_session->GetNumClient();
+      RejectDescribe(event);
       return;
     }
     const uint32_t cur_clients = media_session->GetNumClient();
@@ -303,16 +305,24 @@ void RtspConnection::HandleCmdDescribe() {
     const uint32_t total_kbps = rtsp_server->max_total_kbps() > 0
                                     ? rtsp_server->GetTotalOutputKbps()
                                     : 0;
-    if (!RtspServer::AdmitClient(
-            cur_clients, rtsp_server->max_clients_per_session(), total_kbps,
-            rtsp_server->max_total_kbps())) {
-      streamsight::observe::MetricsRegistry::Instance().IncCounter(
-          "admission", "rejections");
-      LOG_INFO("rtsp describe rejected: clients=%u/%u kbps=%u/%u",
-               cur_clients, rtsp_server->max_clients_per_session(),
-               total_kbps, rtsp_server->max_total_kbps());
-      size = rtsp_request_->BuildServiceUnavailableRes(res.get(), 4096);
-      SendRtspMessage(res, size);
+    if (!RtspServer::AdmitClient(cur_clients,
+                                 rtsp_server->max_clients_per_session(),
+                                 total_kbps, rtsp_server->max_total_kbps())) {
+      AdmissionRejectedEvent event;
+      event.session_id = media_session->GetMediaSessionId();
+      event.client = this->GetIp() + "_" + std::to_string(this->GetPort());
+      event.reason = (rtsp_server->max_clients_per_session() > 0 &&
+                      cur_clients >= rtsp_server->max_clients_per_session())
+                         ? "client_limit"
+                         : "bandwidth";
+      event.current_clients = cur_clients;
+      event.max_clients = rtsp_server->max_clients_per_session();
+      event.total_kbps = total_kbps;
+      event.max_total_kbps = rtsp_server->max_total_kbps();
+      LOG_INFO("rtsp describe rejected: clients=%u/%u kbps=%u/%u", cur_clients,
+               rtsp_server->max_clients_per_session(), total_kbps,
+               rtsp_server->max_total_kbps());
+      RejectDescribe(event);
       return;
     }
 
@@ -339,6 +349,23 @@ void RtspConnection::HandleCmdDescribe() {
 
   SendRtspMessage(res, size);
   return;
+}
+
+void RtspConnection::RejectDescribe(const AdmissionRejectedEvent& event) {
+  auto rtsp = rtsp_.lock();
+  auto rtsp_server = std::dynamic_pointer_cast<RtspServer>(rtsp);
+  if (rtsp_server) {
+    rtsp_server->RecordAdmissionRejection(event);
+  } else {
+    // Fail-closed path: no concrete RtspServer to publish through, but the
+    // rejection still has to be counted exactly once.
+    streamsight::observe::MetricsRegistry::Instance().IncCounter("admission",
+                                                                 "rejections");
+  }
+
+  std::shared_ptr<char> res(new char[4096], std::default_delete<char[]>());
+  int size = rtsp_request_->BuildServiceUnavailableRes(res.get(), 4096);
+  SendRtspMessage(res, size);
 }
 
 void RtspConnection::HandleCmdSetup() {

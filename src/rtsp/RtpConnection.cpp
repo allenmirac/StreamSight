@@ -2,6 +2,8 @@
 
 #include <arpa/inet.h>
 
+#include <cerrno>
+
 #include "RtcpMessage.h"
 #include "RtspConnection.h"
 #include "net/SocketUtil.h"
@@ -17,6 +19,11 @@ static const uint32_t kRtcpIntervalMs = 5000;
 
 // Rate-sampling interval in milliseconds
 static const uint32_t kStatsIntervalMs = 1000;
+
+// Kick the client when its write queue stays at or above 90% of capacity for
+// 5 consecutive sample ticks.
+static constexpr size_t kWatermarkKickPercent = 90;
+static constexpr int kWatermarkKickTicks = 5;
 
 RtpConnection::RtpConnection(std::weak_ptr<TcpConnection> rtsp_connection)
     : rtsp_connection_(rtsp_connection) {
@@ -118,12 +125,13 @@ void RtpConnection::InjectStatsForTest(MediaChannelId channel_id,
 }
 
 bool RtpConnection::CheckWatermarkKick(size_t pending, int capacity) {
-  if (capacity <= 0 || pending * 10 < (size_t)capacity * 9) {
+  if (capacity <= 0 ||
+      pending * 100 < static_cast<size_t>(capacity) * kWatermarkKickPercent) {
     high_watermark_ticks_ = 0;
     return false;
   }
   high_watermark_ticks_ += 1;
-  if (high_watermark_ticks_ >= 5) {
+  if (high_watermark_ticks_ >= kWatermarkKickTicks) {
     Teardown();
     auto conn = rtsp_connection_.lock();
     if (conn) {
@@ -242,7 +250,9 @@ bool RtpConnection::SetupRtpOverMulticast(MediaChannelId channel_id,
   return true;
 }
 
-void RtpConnection::Play() { PlayWithReplay({}); }
+void RtpConnection::Play() {
+  PlayWithReplay({});
+}
 
 void RtpConnection::PlayWithReplay(const std::vector<CachedPacket>& replay) {
   auto conn = rtsp_connection_.lock();
@@ -424,6 +434,17 @@ int RtpConnection::SendRtpOverTcp(MediaChannelId channel_id, RtpPacket pkt) {
   return pkt.size;
 }
 
+RtpConnection::UdpSendOutcome RtpConnection::ClassifyUdpSendResult(int rc,
+                                                                   int err) {
+  if (rc >= 0) {
+    return UdpSendOutcome::kSent;
+  }
+  if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR) {
+    return UdpSendOutcome::kTransientDrop;
+  }
+  return UdpSendOutcome::kFatal;
+}
+
 int RtpConnection::SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt) {
   STREAMSIGHT_LATENCY_SCOPE("rtsp", "rtp_send");
   int ret =
@@ -431,19 +452,20 @@ int RtpConnection::SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt) {
              0, (struct sockaddr*)&(peer_rtp_addr_[channel_id]),
              sizeof(struct sockaddr_in));
 
-  if (ret < 0) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-      // Kernel UDP buffer full: transient congestion, count and drop this
-      // packet instead of tearing down the session.
-      udp_drop_count_ += 1;
-      SetDropUntilKeyFrame();
-      return -1;
-    }
+  switch (ClassifyUdpSendResult(ret, errno)) {
+  case UdpSendOutcome::kSent:
+    return ret;
+  case UdpSendOutcome::kTransientDrop:
+    // Kernel UDP buffer full: transient congestion, count and drop this
+    // packet instead of tearing down the session.
+    udp_drop_count_ += 1;
+    SetDropUntilKeyFrame();
+    return -1;
+  case UdpSendOutcome::kFatal:
     Teardown();
     return -1;
   }
-
-  return ret;
+  return -1;
 }
 
 // ─── RTCP reception ─────────────────────────────────────────────────────
@@ -460,8 +482,7 @@ void RtpConnection::OnRtcpPacket(MediaChannelId channel_hint,
                      static_cast<double>(result.report_blocks.size()));
   if (result.report_blocks.empty()) return;
 
-  const uint32_t now_middle =
-      static_cast<uint32_t>(GetNtpTimestamp() >> 16);
+  const uint32_t now_middle = static_cast<uint32_t>(GetNtpTimestamp() >> 16);
   for (const RtcpReportBlock& rb : result.report_blocks) {
     MediaChannelId channel = channel_hint;
     bool matched = false;
@@ -493,42 +514,49 @@ void RtpConnection::OnRtcpPacket(MediaChannelId channel_hint,
 
 // ─── RTCP Sender Report ──────────────────────────────────────────────────
 
-void RtpConnection::StartRtcpTimer() {
-  if (rtcp_timer_id_ != 0) return;  // already running
+TimerId RtpConnection::StartRepeatingTimer(int interval_ms,
+                                           std::function<bool()> cb) {
   // A teardown can happen mid-PLAY (e.g. a fatal send error during GOP
   // replay); do not resurrect timers for a closed connection.
-  if (is_closed_) return;
+  if (is_closed_) return 0;
 
   auto conn = rtsp_connection_.lock();
-  if (!conn) return;
+  if (!conn) return 0;
 
   RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
   scheduler_ = rtsp_conn->task_scheduler_;
-  if (scheduler_ == nullptr) return;
+  if (scheduler_ == nullptr) return 0;
 
-  // Periodic timer: fire every kRtcpIntervalMs, repeats as long as callback
-  // returns true
-  rtcp_timer_id_ = scheduler_->AddTimer(
-      [this]() -> bool {
-        this->OnRtcpTimer();
-        return !this->is_closed_;  // keep repeating while alive
-      },
-      kRtcpIntervalMs);
+  // Periodic timer: repeats as long as the callback returns true.
+  return scheduler_->AddTimer(std::move(cb), interval_ms);
 }
 
-void RtpConnection::StopRtcpTimer() {
-  if (rtcp_timer_id_ == 0) return;
+void RtpConnection::StopTimer(TimerId& timer_id) {
+  if (timer_id == 0) return;
 
   // During ~RtspConnection the weak_ptr can no longer be locked; use the
   // scheduler cached at start time so the timer (and its raw `this`) is
   // always removed.
   if (scheduler_ != nullptr) {
-    scheduler_->RemoveTimer(rtcp_timer_id_);
+    scheduler_->RemoveTimer(timer_id);
   } else if (auto conn = rtsp_connection_.lock()) {
     RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
-    rtsp_conn->task_scheduler_->RemoveTimer(rtcp_timer_id_);
+    rtsp_conn->task_scheduler_->RemoveTimer(timer_id);
   }
-  rtcp_timer_id_ = 0;
+  timer_id = 0;
+}
+
+void RtpConnection::StartRtcpTimer() {
+  if (rtcp_timer_id_ != 0) return;  // already running
+
+  rtcp_timer_id_ = StartRepeatingTimer(kRtcpIntervalMs, [this]() -> bool {
+    this->OnRtcpTimer();
+    return !this->is_closed_;  // keep repeating while alive
+  });
+}
+
+void RtpConnection::StopRtcpTimer() {
+  StopTimer(rtcp_timer_id_);
 }
 
 // ─── 1s rate sampling and watermark gauges ────────────────────────────────
@@ -542,8 +570,6 @@ void RtpConnection::StartStatsTimer() {
   if (!conn) return;
 
   RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
-  scheduler_ = rtsp_conn->task_scheduler_;
-  if (scheduler_ == nullptr) return;
 
   // Cache the full metric prefix: teardown/destruction cannot lock the
   // weak_ptr, and the session id is unavailable then.
@@ -558,24 +584,14 @@ void RtpConnection::StartStatsTimer() {
     last_frames_[chn] = frame_count_[chn];
   }
 
-  stats_timer_id_ = scheduler_->AddTimer(
-      [this]() -> bool {
-        this->OnStatsTimer();
-        return !this->is_closed_;
-      },
-      kStatsIntervalMs);
+  stats_timer_id_ = StartRepeatingTimer(kStatsIntervalMs, [this]() -> bool {
+    this->OnStatsTimer();
+    return !this->is_closed_;
+  });
 }
 
 void RtpConnection::StopStatsTimer() {
-  if (stats_timer_id_ == 0) return;
-
-  if (scheduler_ != nullptr) {
-    scheduler_->RemoveTimer(stats_timer_id_);
-  } else if (auto conn = rtsp_connection_.lock()) {
-    RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
-    rtsp_conn->task_scheduler_->RemoveTimer(stats_timer_id_);
-  }
-  stats_timer_id_ = 0;
+  StopTimer(stats_timer_id_);
 }
 
 void RtpConnection::OnStatsTimer() {

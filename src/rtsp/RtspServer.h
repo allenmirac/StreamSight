@@ -7,8 +7,10 @@
 #include <string>
 #include <unordered_map>
 
+#include "RtspEvents.h"
 #include "net/TcpServer.h"
 #include "net/Timer.h"
+#include "observe/EventBus.h"
 #include "rtsp.h"
 
 namespace streamsight::rtsp {
@@ -17,6 +19,9 @@ class RtspConnection;
 
 class RtspServer : public Rtsp, public streamsight::net::TcpServer {
  public:
+  using AdmissionEventBus =
+      streamsight::observe::EventBus<AdmissionRejectedEvent>;
+
   static std::shared_ptr<RtspServer> Create(streamsight::net::EventLoop* loop);
   ~RtspServer();
 
@@ -49,6 +54,14 @@ class RtspServer : public Rtsp, public streamsight::net::TcpServer {
   // over per-client gauges.
   uint32_t GetTotalOutputKbps();
 
+  // Admission-rejection event stream. Subscribers observe every rejected
+  // DESCRIBE request through `RecordAdmissionRejection`.
+  AdmissionEventBus& GetAdmissionEventBus() { return admission_event_bus_; }
+
+  // Count the rejection in `admission.rejections` and publish it to every
+  // subscriber.
+  void RecordAdmissionRejection(const AdmissionRejectedEvent& event);
+
   bool Start(std::string ip, uint16_t port) override;
   void Stop() override;
 
@@ -71,6 +84,8 @@ class RtspServer : public Rtsp, public streamsight::net::TcpServer {
   uint32_t max_clients_per_session_ = 4;
   uint32_t max_total_kbps_ = 0;  // 0 = unlimited
   streamsight::net::TimerId reaper_timer_id_ = 0;
+
+  AdmissionEventBus admission_event_bus_;
 };
 
 }  // namespace streamsight::rtsp

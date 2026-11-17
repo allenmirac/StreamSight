@@ -12,6 +12,7 @@
 
 #include "DigestAuthentication.h"
 #include "RtpConnection.h"
+#include "RtspEvents.h"
 #include "RtspMessage.h"
 #include "net/EventLoop.h"
 #include "net/TcpConnection.h"
@@ -51,7 +52,7 @@ class RtspConnection : public streamsight::net::TcpConnection {
 
   // Millisecond clock used by the idle reaper. Public so the reaper can
   // sample the same clock without duplicating time logic.
-  static int64_t NowMsForReaper();
+  static int64_t NowMs();
 
   // True when this connection has been silent for at least |timeout_ms|.
   // Applies to handshake (non-PLAY) connections too; multicast connections
@@ -60,9 +61,8 @@ class RtspConnection : public streamsight::net::TcpConnection {
   bool ShouldReap(int64_t now_ms, uint32_t timeout_ms) const;
 
   // Pure timeout arithmetic, shared by ShouldReap() and unit tests.
-  static bool ShouldReapForTest(int64_t now_ms, int64_t last_ms,
-                                uint32_t timeout_ms, bool is_multicast,
-                                bool is_closed);
+  static bool ShouldReapAt(int64_t now_ms, int64_t last_ms, uint32_t timeout_ms,
+                           bool is_multicast, bool is_closed);
 
   int GetId() const { return task_scheduler_->GetId(); }
 
@@ -75,8 +75,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
   friend class MediaSession;
   friend class RtspServer;
   friend class RtspPusher;
-
-  static int64_t NowMs();
 
   bool OnRead(streamsight::net::BufferReader& buffer);
   void OnClose();
@@ -94,6 +92,11 @@ class RtspConnection : public streamsight::net::TcpConnection {
   void HandleCmdTeardown();
   void HandleCmdGetParamter();
   bool HandleAuthentication();
+
+  // Publish an admission-rejection event (when a concrete RtspServer is
+  // available), count it, and answer the DESCRIBE with 503 Service
+  // Unavailable. Shared by both rejection paths.
+  void RejectDescribe(const AdmissionRejectedEvent& event);
 
   void SendOptions(ConnectionMode mode = RTSP_SERVER);
   void SendDescribe();

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -87,6 +88,12 @@ class RtpConnection {
   uint64_t GetBackpressureDropCount() const { return backpressure_drop_count_; }
   uint64_t GetUdpDropCount() const { return udp_drop_count_; }
 
+  // Classification of a `sendto` result for UDP RTP sends. Transient errors
+  // (kernel buffer full / interrupted syscall) drop one packet; any other
+  // failure is fatal and tears the session down.
+  enum class UdpSendOutcome { kSent, kTransientDrop, kFatal };
+  static UdpSendOutcome ClassifyUdpSendResult(int rc, int err);
+
   // Per-channel derived rates over the last sample window. Counters are
   // 64-bit on the wire, so keep the deltas 64-bit as well.
   struct RateStats {
@@ -140,6 +147,16 @@ class RtpConnection {
   void DoSendRtpPacket(MediaChannelId channel_id, RtpPacket pkt);
   int SendRtpOverTcp(MediaChannelId channel_id, RtpPacket pkt);
   int SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt);
+
+  // Schedules a repeating timer on the owning connection's scheduler,
+  // caching it in `scheduler_` for teardown/destruction. Returns 0 when the
+  // connection is already closed, the weak_ptr has expired, or no scheduler
+  // is available. Callbacks keep repeating while they return true.
+  streamsight::net::TimerId StartRepeatingTimer(int interval_ms,
+                                                std::function<bool()> cb);
+  // Cancels `timer_id` through the cached scheduler (falling back to the
+  // weak_ptr), then zeroes it. Safe during destruction.
+  void StopTimer(streamsight::net::TimerId& timer_id);
 
   void StartRtcpTimer();
   void StopRtcpTimer();

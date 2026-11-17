@@ -128,12 +128,12 @@ TEST(RtspRequest, ParsesGetParameter) {
 
 TEST(RtspRequest, BuildsServiceUnavailableRes) {
   RtspRequest request;
-  ASSERT_TRUE(ParseAll(
-      "DESCRIBE rtsp://127.0.0.1:8554/live RTSP/1.0\r\n"
-      "CSeq: 11\r\n"
-      "Accept: application/sdp\r\n"
-      "\r\n",
-      request));
+  ASSERT_TRUE(
+      ParseAll("DESCRIBE rtsp://127.0.0.1:8554/live RTSP/1.0\r\n"
+               "CSeq: 11\r\n"
+               "Accept: application/sdp\r\n"
+               "\r\n",
+               request));
   char buf[512] = {0};
   const int n = request.BuildServiceUnavailableRes(buf, sizeof(buf));
   ASSERT_GT(n, 0);
