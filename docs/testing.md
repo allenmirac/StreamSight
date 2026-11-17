@@ -11,12 +11,12 @@ FFmpeg/OpenCV 的环境中构建和运行：
 | ctest 目标 | 测试源码 | 外部依赖 | ctest 标签 | 用例数 |
 |---|---|---|---|---|
 | `test_core` | `tests/unit/core/` | 无（仅 GoogleTest） | `fast;tsan` | 165 |
-| `test_rtsp_integration` | `tests/integration/` | 无（仅 GoogleTest） | `heavy;tsan` | 7 |
+| `test_rtsp_integration` | `tests/integration/` | 无（仅 GoogleTest） | `heavy;tsan` | 9 |
 | `test_ai_core` | `tests/unit/ai/` | OpenCV | `heavy` | 24 |
 | `test_ffmpeg` | `tests/unit/ffmpeg/` | FFmpeg + OpenCV | `heavy` | 32 |
 | `test_api` | `tests/unit/api/` | FFmpeg + OpenCV | `heavy;http` | 11 |
 
-截至 2026-11-17，ctest 共注册 239 个用例。依赖缺失时 CMake 只跳过对应目标：`test_core` 与
+截至 2026-11-17，ctest 共注册 241 个用例。依赖缺失时 CMake 只跳过对应目标：`test_core` 与
 `test_rtsp_integration` 始终构建；`test_ai_core` 需要 OpenCV；`test_ffmpeg` 与 `test_api`
 需要 FFmpeg + OpenCV。
 
@@ -102,6 +102,8 @@ ctest 为每个用例设置 60 秒超时，测试发现超时为 30 秒。
 | `KeyframeGatesLivePackets` | 未收到关键帧前不向客户端发送直播包 |
 | `LateClientReceivesCachedGopAndLiveFanout` | 晚加入客户端先收到缓存 GOP，再转入直播 fanout |
 | `SlowClientDoesNotBlockFastClient` | 慢客户端不阻塞其他客户端 |
+| `ReaperDisconnectsSilentClient` | 静默客户端在超时后被收割、`GetNumClient()` 归零 |
+| `ReaperKeepsActiveClient` | 持续 GET_PARAMETER 保活不被收割，停止保活后被收割 |
 
 ### 3.3 AI 与特效（`test_ai_core`）
 

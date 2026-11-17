@@ -39,11 +39,15 @@ bool WaitFor(Predicate predicate,
 
 class RtspServerFixture {
  public:
-  RtspServerFixture()
-      : loop_(1), server_(RtspServer::Create(&loop_)) {}
+  RtspServerFixture() : loop_(1), server_(RtspServer::Create(&loop_)) {}
 
   ~RtspServerFixture() {
     if (server_) server_->Stop();
+  }
+
+  // Must be called before Start(): the reaper timer is installed there.
+  void SetSessionTimeoutSec(uint32_t sec) {
+    server_->SetSessionTimeoutSec(sec);
   }
 
   bool Start() {
@@ -68,8 +72,7 @@ class RtspServerFixture {
     frame.size = 4 + nal.size();
     frame.type = type;
     frame.timestamp = ts;
-    return server_->PushFrame(session_id_, streamsight::rtsp::channel_0,
-                              frame);
+    return server_->PushFrame(session_id_, streamsight::rtsp::channel_0, frame);
   }
 
  private:
@@ -97,8 +100,7 @@ class RtspServerFixture {
   return resp.find("RTSP/1.0 200 OK") != std::string::npos;
 }
 
-[[maybe_unused]] std::vector<uint8_t> Nal(uint8_t header,
-                                          size_t payload_size) {
+[[maybe_unused]] std::vector<uint8_t> Nal(uint8_t header, size_t payload_size) {
   std::vector<uint8_t> out(1 + payload_size, 0x5A);
   out[0] = header;
   return out;
@@ -143,7 +145,52 @@ TEST(RtspIntegration, HandshakeAndStateMachine) {
   EXPECT_NE(resp.find("RTSP/1.0 200 OK"), std::string::npos);
 
   client.Close();
-  EXPECT_TRUE(WaitFor([&]() { return fixture.session()->GetNumClient() == 0; }));
+  EXPECT_TRUE(
+      WaitFor([&]() { return fixture.session()->GetNumClient() == 0; }));
+}
+
+TEST(RtspIntegration, ReaperDisconnectsSilentClient) {
+  RtspServerFixture fixture;
+  fixture.SetSessionTimeoutSec(1);
+  ASSERT_TRUE(fixture.Start());
+
+  RtspTestClient client(fixture.port());
+  ASSERT_TRUE(Handshake(&client));
+  ASSERT_EQ(fixture.session()->GetNumClient(), 1u);
+
+  // Stay completely silent: no RTSP request and no RTCP packet. The reaper
+  // ticks every min(timeout / 2, 10s) = 500ms, so a 1s idle timeout must
+  // collect this connection well within the 5s budget below.
+  EXPECT_TRUE(WaitFor([&]() { return fixture.session()->GetNumClient() == 0; },
+                      std::chrono::seconds(5)));
+}
+
+TEST(RtspIntegration, ReaperKeepsActiveClient) {
+  RtspServerFixture fixture;
+  fixture.SetSessionTimeoutSec(1);
+  ASSERT_TRUE(fixture.Start());
+
+  RtspTestClient client(fixture.port());
+  ASSERT_TRUE(Handshake(&client));
+  ASSERT_EQ(fixture.session()->GetNumClient(), 1u);
+
+  // A GET_PARAMETER every ~200ms refreshes the keep-alive clock, so the 1s
+  // idle timeout must never fire while the client keeps pinging.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::string resp;
+    ASSERT_TRUE(client.GetParameter(&resp));
+    EXPECT_NE(resp.find("RTSP/1.0 200 OK"), std::string::npos);
+    EXPECT_EQ(fixture.session()->GetNumClient(), 1u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  EXPECT_EQ(fixture.session()->GetNumClient(), 1u);
+
+  // Once the pings stop the reaper must collect the connection, proving the
+  // client above survived only because it was kept alive.
+  EXPECT_TRUE(WaitFor([&]() { return fixture.session()->GetNumClient() == 0; },
+                      std::chrono::seconds(5)));
 }
 
 TEST(RtspIntegration, SetupBeforeDescribeReturnsServerError) {
@@ -276,12 +323,12 @@ TEST(RtspIntegration, UdpRtcpReceiverReportUpdatesMetricsAndKeepsAlive) {
   ASSERT_TRUE(client.Play(&resp));
   EXPECT_NE(resp.find("RTSP/1.0 200 OK"), std::string::npos);
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x67, 8), streamsight::rtsp::VIDEO_FRAME_I,
-                               1000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x68, 8), streamsight::rtsp::VIDEO_FRAME_I,
-                               2000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x65, 64), streamsight::rtsp::VIDEO_FRAME_I,
-                               3000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x67, 8), streamsight::rtsp::VIDEO_FRAME_I, 1000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x68, 8), streamsight::rtsp::VIDEO_FRAME_I, 2000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x65, 64), streamsight::rtsp::VIDEO_FRAME_I, 3000));
 
   RtpPacketView rtp;
   ASSERT_TRUE(client.ReadUdpRtp(&rtp, 2000));
@@ -329,13 +376,13 @@ TEST(RtspIntegration, KeyframeGatesLivePackets) {
   RtspTestClient client(fixture.port());
   ASSERT_TRUE(Handshake(&client));
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P,
-                               1000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P, 1000));
   RtpPacketView view;
   EXPECT_FALSE(client.ReadRtp(&view, 200));
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x65, 64), streamsight::rtsp::VIDEO_FRAME_I,
-                               2000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x65, 64), streamsight::rtsp::VIDEO_FRAME_I, 2000));
   ASSERT_TRUE(client.ReadRtp(&view, 2000));
   ASSERT_GE(view.payload_size(), 5u);
   EXPECT_EQ(view.payload()[4], 0x65);
@@ -348,14 +395,14 @@ TEST(RtspIntegration, LateClientReceivesCachedGopAndLiveFanout) {
   RtspTestClient first(fixture.port());
   ASSERT_TRUE(Handshake(&first));
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x67, 4), streamsight::rtsp::VIDEO_FRAME_I,
-                               1000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x68, 4), streamsight::rtsp::VIDEO_FRAME_I,
-                               2000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x65, 32), streamsight::rtsp::VIDEO_FRAME_I,
-                               3000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P,
-                               4000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x67, 4), streamsight::rtsp::VIDEO_FRAME_I, 1000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x68, 4), streamsight::rtsp::VIDEO_FRAME_I, 2000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x65, 32), streamsight::rtsp::VIDEO_FRAME_I, 3000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P, 4000));
 
   for (uint8_t expected : {0x67, 0x68, 0x65, 0x41}) {
     RtpPacketView view;
@@ -377,8 +424,8 @@ TEST(RtspIntegration, LateClientReceivesCachedGopAndLiveFanout) {
     EXPECT_EQ(second_views[i].timestamp, expected_ts[i]);
   }
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P,
-                               5000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x41, 32), streamsight::rtsp::VIDEO_FRAME_P, 5000));
   RtpPacketView a_live;
   RtpPacketView b_live;
   ASSERT_TRUE(first.ReadRtp(&a_live, 2000));
@@ -400,12 +447,12 @@ TEST(RtspIntegration, SlowClientDoesNotBlockFastClient) {
   ASSERT_TRUE(Handshake(&fast));
   ASSERT_TRUE(Handshake(&slow));
 
-  ASSERT_TRUE(fixture.PushH264(Nal(0x67, 4), streamsight::rtsp::VIDEO_FRAME_I,
-                               1000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x68, 4), streamsight::rtsp::VIDEO_FRAME_I,
-                               2000));
-  ASSERT_TRUE(fixture.PushH264(Nal(0x65, 32), streamsight::rtsp::VIDEO_FRAME_I,
-                               3000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x67, 4), streamsight::rtsp::VIDEO_FRAME_I, 1000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x68, 4), streamsight::rtsp::VIDEO_FRAME_I, 2000));
+  ASSERT_TRUE(
+      fixture.PushH264(Nal(0x65, 32), streamsight::rtsp::VIDEO_FRAME_I, 3000));
 
   RtpPacketView view;
   for (int i = 0; i < 3; ++i) {
