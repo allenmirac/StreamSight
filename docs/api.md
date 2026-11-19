@@ -2,6 +2,8 @@
 
 HTTP API 默认监听 `http://0.0.0.0:8080`。所有响应均为 JSON，包含 CORS 头。
 
+`StreamApiServer` 是进程级控制面：它在单端口上提供查询、管理和统计接口，只做路由、参数解析与 JSON 序列化，不参与解码、推理、编码或 RTP 发送。两条容易混淆的路由是：`/api/v1/sessions` 表示服务端**流会话注册表**，`/api/v1/rtsp/sessions` 表示 RTSP **客户端侧**实时统计。
+
 ---
 
 ## GET /api/status
@@ -23,6 +25,8 @@ HTTP API 默认监听 `http://0.0.0.0:8080`。所有响应均为 JSON，包含 C
 ## GET /api/current
 
 返回最近一帧的分析结果。
+
+> 当前 `main.cpp` 的事件订阅只填充 `frame_id` 与 `timestamp_ms`，因此实际响应中的 `faces` 为空数组；下面的结构是接口字段定义。
 
 **响应**
 
@@ -65,7 +69,7 @@ HTTP API 默认监听 `http://0.0.0.0:8080`。所有响应均为 JSON，包含 C
 
 ## GET /api/events?limit=100
 
-返回最近 N 条包含人脸的检测事件。
+返回最近 N 条包含人脸的检测事件。服务端只保留人脸列表非空的事件；当前事件来源不携带人脸明细，因此实际返回空数组。
 
 **查询参数**
 
@@ -145,10 +149,10 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 { "ok": true, "name": "Alice" }
 ```
 
-若姓名不存在：
+若姓名不存在，`ok` 为 `false`，`name` 仍回显请求中的姓名：
 
 ```json
-{ "ok": false, "name": "Unknown" }
+{ "ok": false, "name": "Alice" }
 ```
 
 ---
@@ -162,33 +166,46 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 **响应**
 
+响应是一个以指标名为 key 的对象，每个指标包含以下字段（时间单位均为毫秒）：
+
 ```json
 {
-  "stages": [
-    {
-      "stage": "ai.face_detection",
-      "count": 150,
-      "avg_us": 18700,
-      "p50_us": 17500,
-      "p95_us": 25300,
-      "p99_us": 28900,
-      "max_us": 32100
-    }
-  ]
+  "pipeline.full": {
+    "count": 150,
+    "avg_ms": 18.7,
+    "min_ms": 12.1,
+    "max_ms": 32.1,
+    "p50_ms": 17.5,
+    "p90_ms": 24.8,
+    "p95_ms": 25.3,
+    "p99_ms": 28.9,
+    "total_ms": 2805.0
+  }
 }
 ```
 
+| 字段 | 含义 |
+|------|------|
+| `count` | 采样次数 |
+| `avg_ms` / `total_ms` | 平均耗时 / 累计耗时 |
+| `min_ms` / `max_ms` | 最小 / 最大耗时 |
+| `p50_ms` / `p90_ms` / `p95_ms` / `p99_ms` | 分位数耗时 |
+
+未开启延迟追踪时返回空对象 `{}`。
+
 ---
 
-## GET /api/latency/recent?limit=10
+## GET /api/latency/recent?limit=100
 
-返回最近 N 条延迟追踪事件。
+返回最近 N 条延迟追踪事件（JSON 数组）。
 
 **查询参数**
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `limit` | int | 10 | 返回的最大事件数 |
+| `limit` | int | 100 | 返回的最大事件数 |
+
+每条事件包含 `timestamp_ms`、`trace_id`、`stream_id`、`frame_id`、`module`、`stage`、`event`、`duration_us`。
 
 ---
 
@@ -280,28 +297,21 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 ## GET /api/v1/sessions
 
-返回所有活跃 session 的 ID 列表及基本状态。
+返回所有已注册流会话的 ID 数组。ID 由服务端生成，形如 `sess_<n>`。
 
 **响应**
 
 ```json
-{
-  "sessions": [
-    {
-      "id": "session_1",
-      "running": true,
-      "frames_processed": 1500,
-      "uptime_seconds": 60
-    }
-  ]
-}
+["sess_1", "sess_2"]
 ```
+
+**说明**：该接口只返回 ID，不返回会话状态；单个会话的详细状态使用 `GET /api/v1/sessions/:id`。
 
 ---
 
 ## POST /api/v1/sessions
 
-创建新的 StreamSession 并启动。
+根据 JSON body 创建新的 StreamSession，并在注入了共享 StreamServer 时尝试启动它。
 
 **请求**：JSON body
 
@@ -325,25 +335,31 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `input_url` | string | (必填) | 输入 URL（文件路径 / `v4l2:/dev/videoN` / `rtsp://...`） |
+| `input_url` | string | 空字符串 | 输入 URL（文件路径 / `v4l2:/dev/videoN` / `rtsp://...`）。业务上必填，但代码不做非空校验 |
 | `width` | int | 640 | 输出宽度 |
 | `height` | int | 480 | 输出高度 |
 | `fps` | int | 25 | 帧率 |
 | `rtsp_suffix` | string | "live" | RTSP 路径后缀 |
-| `http_port` | int | 8080 | HTTP API 端口 |
+| `http_port` | int | 8080 | 写入会话状态并在 `GET /:id` 中回报；不会为新会话单独启动 HTTP 服务 |
 | `bitrate` | int | 2000000 | 编码码率 (bps) |
 | `pipeline_mode` | string | "serial" | 管线模式：`serial` 或 `parallel` |
+| `enc_threads` | int | 2 | 编码线程数 |
+| `ringbuf_size` | int | 4 | 管线 RingBuffer 容量 |
+| `max_frame_age_ms` | int | 500 | 帧最大存活时间 |
+| `time_window_ms` | int | 0 | 丢帧策略的滑动时间窗（0 表示未启用） |
 | `enable_ai` | bool | true | 是否启用 AI 分析 |
 | `analyze_fps` | int | 5 | AI 分析帧率 |
 | `enable_audio` | bool | true | 是否启用音频 |
 | `rtmp_url` | string | "" | RTMP 推流地址（空则不推） |
 | `effects_json` | string | "" | Effect 插件 JSON 配置 |
 
-**响应（成功）**
+**响应**
 
 ```json
-{ "ok": true, "session_id": "session_1" }
+{ "session_id": "sess_1" }
 ```
+
+**说明**：响应不含 `ok` 字段；当前实现不检查底层 `StreamSession::Start()` 的返回值，启动失败时仍会返回新 ID。
 
 ---
 
@@ -355,16 +371,36 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 ```json
 {
-  "session_id": "session_1",
+  "stream_id": "sess_1",
   "running": true,
   "frames_processed": 1500,
   "frames_dropped": 3,
   "uptime_seconds": 60,
   "rtsp_port": 8554,
-  "http_port": 8080,
-  "decode_ring_fill": 2,
-  "process_ring_fill": 1,
-  "backpressure_events": 0
+  "http_port": 8080
+}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `stream_id` | string | 会话 ID（等于请求路径中的 `:id`） |
+| `running` | bool | 管线是否在运行 |
+| `frames_processed` / `frames_dropped` | int64 | 已处理 / 已丢弃帧数 |
+| `uptime_seconds` | int64 | 会话运行时长 |
+| `rtsp_port` / `http_port` | int | 会话使用的 RTSP / HTTP 端口 |
+
+会话不存在时 HTTP 状态仍为 `200`，响应中额外带 `error` 字段：
+
+```json
+{
+  "stream_id": "sess_missing",
+  "running": false,
+  "frames_processed": 0,
+  "frames_dropped": 0,
+  "uptime_seconds": 0,
+  "rtsp_port": 0,
+  "http_port": 0,
+  "error": "Session not found"
 }
 ```
 
@@ -372,18 +408,18 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 ## DELETE /api/v1/sessions/:id
 
-停止并删除指定 session。
+从注册表中移除指定 session。当前实现只删除注册表条目，不调用底层 `StreamSession::Stop()`，也不会立即中断已建立的 RTSP 拉流。
 
-**响应（成功）**
+**响应（存在）**
 
 ```json
-{ "ok": true }
+{ "ok": true, "session_id": "sess_1" }
 ```
 
 **响应（不存在）**
 
 ```json
-{ "ok": false, "error": "session not found" }
+{ "ok": false, "session_id": "sess_1" }
 ```
 
 ---
@@ -405,31 +441,53 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 **响应（成功）**
 
 ```json
-{ "ok": true }
+{ "ok": true, "session_id": "sess_1" }
+```
+
+**响应（会话不存在）**：`404`
+
+```json
+{ "error": "Session not found" }
+```
+
+`UpdateEffects` 返回失败时 HTTP 状态仍为 `200`：
+
+```json
+{ "ok": false, "session_id": "sess_1" }
 ```
 
 ---
 
 ## GET /api/v1/sessions/:id/results
 
-返回指定 session 最近的 AI 检测结果。
+返回指定 session 的当前状态、已启用的特效列表，以及人脸插件是否就绪。
 
 **响应**
 
 ```json
 {
-  "session_id": "session_1",
-  "results": [
-    {
-      "frame_id": 1234,
-      "timestamp_ms": 1710000000123,
-      "faces": [
-        { "name": "Alice", "confidence": 0.95, "recognized": true }
-      ]
-    }
-  ]
+  "session_id": "sess_1",
+  "status": {
+    "stream_id": "sess_1",
+    "running": true,
+    "frames_processed": 1500,
+    "frames_dropped": 3,
+    "uptime_seconds": 60,
+    "rtsp_port": 8554,
+    "http_port": 8080
+  },
+  "effects": ["FaceRecognition"],
+  "face_plugin": "active"
 }
 ```
+
+| 字段 | 说明 |
+|------|------|
+| `status` | 与 `GET /api/v1/sessions/:id` 相同的状态对象 |
+| `effects` | 当前 EffectChain 中的插件名称数组 |
+| `face_plugin` | 人脸插件存在时为 `"active"`，否则为 `null` |
+
+**当前实现边界**：该路由注册在通用 `GET /api/v1/sessions/:id` 之后，httplib 按注册顺序取首个匹配，因此当前实际请求会被通用路由截获并返回会话状态。接入方应以 `GET /api/v1/sessions/:id` 为准。
 
 ---
 
@@ -437,8 +495,21 @@ curl -X DELETE http://localhost:8080/api/faces/Alice
 
 | HTTP 状态码 | 场景 |
 |-------------|------|
-| 400 | 缺少必要参数或图片无法解码 |
-| 404 | session 不存在 |
+| 400 | 人脸接口缺少 `name` / `image` 字段，或图片无法解码 |
+| 404 | `PUT /effects` 或 `/api/v1/rtsp/sessions/:id` 指定的会话不存在 |
 | 422 | 图片中无法提取人脸特征 |
-| 500 | session 创建失败 |
-| 503 | 模型/数据库未加载 |
+| 503 | 人脸数据库/识别器未注入 |
+
+`POST /api/v1/sessions` 当前没有失败状态码：即使底层启动失败也返回 `200` 和新 ID。
+
+---
+
+## 当前实现边界
+
+以下行为来自当前实现，接入方需要按实际行为处理；对应接口的详细说明见上文各节。
+
+1. `POST /api/v1/sessions` 不校验 `input_url` 是否为空，也不检查 `StreamSession::Start()` 的返回值；启动失败时仍返回新 ID。
+2. `DELETE /api/v1/sessions/:id` 只移除注册表条目，不停止底层 `StreamSession`。
+3. `GET /api/v1/sessions/:id` 对未知 id 返回 HTTP `200` 和 `error` 字段，而不是 `404`。
+4. `GET /api/v1/sessions/:id/results` 被通用 `GET /api/v1/sessions/:id` 路由遮蔽，当前不可达。
+5. 当前事件来源不含人脸明细，`/api/current` 的 `faces` 恒为空数组，`/api/events` 恒为空数组。

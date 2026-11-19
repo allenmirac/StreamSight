@@ -170,7 +170,7 @@ src/
 ├── api/       HTTP REST API (StreamApiServer — session CRUD, effect config, metrics)
 ├── ai/        AI model loading (FaceDetector, FaceRecognizer, FaceDatabase, FrameAnalyzer)
 ├── observe/   Observability (MetricsRegistry, LatencyTracer, EventBus)
-└── 3rdpart/   Third-party headers (httplib)
+└── third_party/  Third-party headers (httplib)
 
 tests/
 ├── unit/
@@ -213,7 +213,7 @@ All routes served on a single port (default 8080) by StreamApiServer:
 | GET | `/api/v1/sessions` | List all sessions |
 | POST | `/api/v1/sessions` | Create session (JSON body) |
 | GET | `/api/v1/sessions/:id` | Session status + metrics |
-| DELETE | `/api/v1/sessions/:id` | Stop and remove session |
+| DELETE | `/api/v1/sessions/:id` | Remove session from registry (does not stop the stream) |
 | PUT | `/api/v1/sessions/:id/effects` | Update effect config (JSON body) |
 | GET | `/api/v1/sessions/:id/results` | Detection results per session |
 

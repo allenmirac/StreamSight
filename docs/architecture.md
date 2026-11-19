@@ -11,13 +11,13 @@ StreamSight 是一个基于 C++17 的实时视频流媒体与智能分析系统�
 - **AI 视频分析能力**：基于 OpenCV DNN 和 ONNX 模型实现实时人脸检测（YuNet）与人脸识别（ArcFace），支持人脸库管理、视频帧叠加标注和检测事件记录。
 - **EffectPlugin 可扩展插件体系**：统一 IEffectPlugin 接口，支持 Analysis/Overlay/Transform/Extract 四类插件，FaceRecognitionPlugin 作为首个内置插件，EffectFactory 支持 JSON 配置化动态创建。
 - **可观测性能力**：提供流级的运行时指标采集与查询接口，EventBus 线程安全事件发布/订阅，LatencyTracer RAII 延迟追踪。
-- **HTTP 服务能力**：StreamApiServer 合并式 API 服务，支持旧版路由 + v1 session CRUD + latency 查询，单端口统一接入。
+- **HTTP 控制面能力**：StreamApiServer 是进程级单例的控制面入口，在单一端口上统一下发旧版查询、人脸库 CRUD、延迟统计、v1 流会话管理和 RTSP 客户端统计；它只做路由分发、参数解析、JSON 序列化和对下层对象的代理调用，不参与解码、推理、编码或 RTP 发送。
 
 ---
 
 ## 2. 总体架构
 
-StreamSight 采用分层架构设计，从底层网络通信到上层业务调度共划分为七个核心模块层，各层职责明确、耦合度低。
+StreamSight 采用分层架构设计：七个业务模块层（网络、RTSP、AI、FFmpeg 管线、插件、API、可观测性）自上而下协作，入口程序负责装配，测试层独立验证各层接口。
 
 ### 2.1 核心层次划分
 
@@ -28,14 +28,14 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 | AI 分析层 | `src/ai/` | 提供人脸检测与识别、人脸库管理、帧分析调度、画面叠加绘制和事件日志；本层为无状态算法组件，由 `src/effect/` 的插件驱动 |
 | FFmpeg 管线层 | `src/ffmpeg/` | 提供基于 FFmpeg C API 的进程内媒体管线：StreamServer 进程级共享 EventLoop+RtspServer，StreamSession 单流会话抽象，StreamPipeline 3-stage 并行管线（Demux+Decode → AI Process → Encode+Output），FrameDropPolicy 自适应丢帧，支持音视频混合和多协议输出 |
 | EffectPlugin 插件层 | `src/effect/` | 提供 IEffectPlugin 统一接口、EffectChain 有序执行链、EffectFactory JSON 配置化创建，FaceRecognitionPlugin 作为首个内置插件 |
-| API 服务层 | `src/api/` | StreamApiServer 合并式 HTTP API，整合旧版路由（/api/current、/api/faces 等）和 v1 session CRUD（/api/v1/sessions）及 latency 查询 |
+| API 服务层 | `src/api/` | 进程级控制面入口：单一 `StreamApiServer` 在单端口上统一分发旧版查询、人脸库 CRUD、延迟统计、v1 流会话注册表与 RTSP 客户端统计；负责路由、参数解析、JSON 序列化、会话注册表管理和对 `ffmpeg`/`ai`/`observe` 能力的代理，不参与媒体处理 |
 | 可观测性层 | `src/observe/` | 提供线程安全的内存键值指标注册与快照导出（MetricsRegistry）、RAII 延迟追踪（LatencyTracer）和模板化 EventBus 事件发布/订阅 |
 | 入口程序 | `src/main.cpp` | 主入口：把 StreamSession 接到共享 RTSP 服务端与 HTTP API（StreamSession + API server） |
 | 测试层 | `tests/` | 单元测试与测试支撑：`tests/unit/` 下按 core/ai/ffmpeg/api 分组，`tests/support/` 提供临时目录、假时钟、空闲端口等辅助设施 |
 
 ### 2.2 模块调用关系
 
-网络通信层为所有上层模块提供异步 I/O 能力。RTSP 流媒体层构建在网络层之上，对外暴露 RTSP 服务端和推流端接口。FFmpeg 管线层通过 StreamServer 统一持有进程级 EventLoop+RtspServer（所有流共享其线程），StreamSession 作为单流会话挂载到该服务器并持有 StreamPipeline，StreamPipeline 以 3-stage 并行管线完成解封装→解码→AI 处理→编码→多输出的全流程，EffectChain 在 AI 处理阶段有序执行注册的 IEffectPlugin。StreamApiServer 提供查询路由和 v1 session CRUD 接口，是多流会话的唯一注册表。可观测性层以横切方式嵌入各层，采集和暴露运行指标，EventBus 提供模块间松耦合事件通知。
+网络通信层为所有上层模块提供异步 I/O 能力。RTSP 流媒体层构建在网络层之上，对外暴露 RTSP 服务端和推流端接口。FFmpeg 管线层通过 StreamServer 统一持有进程级 EventLoop+RtspServer（所有流共享其线程），StreamSession 作为单流会话挂载到该服务器并持有 StreamPipeline，StreamPipeline 以 3-stage 并行管线完成解封装→解码→AI 处理→编码→多输出的全流程，EffectChain 在 AI 处理阶段有序执行注册的 IEffectPlugin。StreamApiServer 位于控制面：它接收 `main.cpp` 注入的 StreamServer 与首个 StreamSession，维护多流会话注册表，并把 HTTP 请求转换成对 StreamSession、FaceDatabase/FaceRecognizer、LatencyTracer、MetricsRegistry 的调用；API 层不创建 RTSP 服务端，也不持有解码/编码线程。可观测性层以横切方式嵌入各层，采集和暴露运行指标，EventBus 提供模块间松耦合事件通知。
 
 ### 2.3 数据流转概览
 
@@ -43,7 +43,7 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 
 **主路径（streamsight，当前主推）**：输入源 → FFmpeg 解封装 → 视频解码 → BGR24 转换 → EffectChain（有序执行 IEffectPlugin[]）→ YUV420P 转换 → libx264 编码 → MultiOutputAdapter（RTSP + RTMP）→ 客户端。音频流并行处理：音频解码 → PCM 重采样 → AudioOutputAdapter → RTSP 音频通道。
 
-分析结果并行流向 EventLogger（JSONL 持久化）和 StreamApiServer（REST API 查询）。
+分析结果由 EventLogger 以 JSONL 持久化；StreamSession 同时通过 SessionEventBus 发布 `FrameProcessedEvent`，StreamApiServer 订阅后更新旧版查询状态。当前事件只携带帧号与时间戳，人脸明细不随事件传递，因此旧版 `/api/current`、`/api/events` 返回空人脸列表；v1 会话状态接口返回状态与特效名称（`/results` 路由当前被遮蔽，详见 [api.md](api.md)）。
 
 ---
 
@@ -57,7 +57,7 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 | `README.md` / `README_CN.md` | 文件 | 中英文项目说明，含功能介绍、快速开始指南和目录结构 |
 | `LICENSE` | 文件 | Apache License 2.0 开源许可证 |
 | `docs/` | 目录 | 项目文档：文档索引、架构说明、API 接口文档、安装运行指南、测试说明、延迟测量指南 |
-| `src/` | 目录 | 全部库和模块源码，按功能分为 net/rtsp/ai/ffmpeg/effect/api/observe 七个模块 + 3rdpart 第三方头文件 |
+| `src/` | 目录 | 全部库和模块源码，按功能分为 net/rtsp/ai/ffmpeg/effect/api/observe 七个模块 + third_party 第三方头文件 |
 | `src/main.cpp` | 文件 | 主入口源文件：StreamSession + StreamApiServer |
 | `tests/` | 目录 | 测试源码：`tests/unit/{core,ai,ffmpeg,api}` 覆盖协议与基础设施、AI/特效、FFmpeg 管线、API 注册表；`tests/integration/` 为 RTSP 服务端端到端测试；`tests/support/` 为共享测试辅助 |
 | `scripts/` | 目录 | 辅助脚本：analyze_latency.py（延迟分析）、run_latency_baseline.sh（一键基线测试）、run_perf_matrix.py（性能矩阵）、run_net_bench.sh（net 层微基准）、stress_test.py（压力测试）、tune_kernel.sh |
@@ -252,14 +252,25 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 
 ### 4.6 API 服务模块（src/api）
 
-**StreamApiServer — 合并式 HTTP API 服务**
+**StreamApiServer — 进程级控制面**
 
-- 将旧版单文件路由和 v1 session 管理 API 合并到单一端口（默认 8080）。
-- 旧版路由：`/api/status`、`/api/current`、`/api/events`、`/api/faces`（CRUD）、`/api/latency/stats`、`/api/latency/recent`、`/api/latency/reset`。
-- v1 session 路由：`GET/POST /api/v1/sessions`、`GET/DELETE /api/v1/sessions/:id`、`PUT /api/v1/sessions/:id/effects`、`GET /api/v1/sessions/:id/results`。
-- Session 注册表支持 CreateSession（从 config 自动创建 StreamSession）、RegisterSession（注册已创建的 session）、RemoveSession、GetSessionStatus、ListSessions。
-- 线程安全：result/event 缓存和 session 注册表分别使用独立 mutex 保护。
-- 基于 cpp-httplib 库，内置 CORS 支持。
+- **部署形态**：每个进程只有一个 `StreamApiServer`，由 `main.cpp` 构造并 `Start()`，监听 `0.0.0.0:<http-port>`（默认 8080）。底层是 `httplib::Server`，通过 Pimpl 隐藏在 `.cpp` 中，公开头文件不暴露 httplib 类型。httplib 线程池固定为 2 个线程——媒体管线运行在专用线程，API 只处理轻量 JSON 序列化和路由分发。
+- **职责**：把 HTTP 请求转换为对下层组件的查询或控制调用，并序列化为 JSON。它不负责解码、AI 推理、编码、RTP 打包或 RTSP 连接管理，也不创建 RTSP 服务端。
+- **处理的任务**：
+  - *统一路由分发*：单端口承载五组路由——旧版查询（`/api/status`、`/api/current`、`/api/events`）、人脸库 CRUD（`/api/faces`）、延迟统计（`/api/latency/*`）、v1 流会话注册表（`/api/v1/sessions*`）和 RTSP 客户端统计（`/api/v1/rtsp/sessions*`）。
+  - *旧版状态缓存*：持有最近一次 `AnalysisResult` 和有界事件队列（默认上限 1000 条，仅保留含人脸的事件），分别用独立 mutex 保护。
+  - *人脸库代理*：`/api/faces` 直接调用注入的 `ai::FaceDatabase` / `ai::FaceRecognizer`；未注入时返回 503。
+  - *延迟与指标查询*：`/api/latency/*` 调用 `observe::LatencyTracer` 单例并在 API 层内联计算百分位；`/api/v1/rtsp/sessions*` 是 `MetricsRegistry` 快照上的纯函数，解析 `session.<sid>.client.<client>.<field>` 指标并按会话/客户端聚合。
+  - *流会话注册表*：`sessions_` 是 `unordered_map` + mutex，id 形如 `sess_<n>`。`CreateSession` 根据配置新建并启动 `StreamSession`，`RegisterSession` 接管外部已创建的 session，`RemoveSession` 仅移除注册表条目，`GetSessionStatus` 查询运行时状态。
+  - *控制透传*：`PUT /effects` 调用 `StreamSession::UpdateEffects`；`GET /results` 设计上返回会话状态、特效名称和 `face_plugin` 是否就绪，但当前被通用 `GET /api/v1/sessions/:id` 路由遮蔽，详见 [api.md](api.md)。
+- **与其他层的交互**：`main.cpp` 先创建进程级 `StreamServer` 和首个 `StreamSession`，再构造 `StreamApiServer`，注入 `FaceRecognitionPlugin` 持有的数据库/识别器裸指针和共享 `StreamServer` 指针，并注册首个 session；随后订阅 `SessionEventBus`，把帧事件转成旧版状态更新。所有注入对象的所有权都在 API 层之外，API 层只持有非拥有指针或共享指针。
+- **项目特色**：
+  - 单进程、单端口、单服务合并旧版查询、人脸库、延迟、v1 会话和 RTSP 统计，避免多服务部署。
+  - 两种「session」语义并存：`/api/v1/sessions` 是服务端**流会话注册表**，`/api/v1/rtsp/sessions` 是 RTSP**客户端侧**实时统计。
+  - 不引入第三方 JSON 库：`JsonUtil` 只解析顶层键，响应由 `ostringstream` 手写拼接，便于在受限环境中控制依赖。
+  - 默认返回 CORS 头，当前未实现认证/鉴权，定位为内网管理面。
+
+当前实现的行为边界（未知会话的 200/404、会话删除语义、路由注册顺序等）集中记录在 [api.md](api.md) 末节。
 
 ### 4.7 可观测性模块（src/observe）
 
@@ -313,7 +324,7 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 
 以 `streamsight`（主入口）为例，系统启动后的完整运行流程如下：
 
-1. **初始化阶段**：解析命令行参数构建 `StreamSessionConfig`，创建 `StreamSession`。Session 内部创建 EventLoop + RtspServer 并绑定端口，创建 MediaSession 注册 H.264/AAC 源，按需通过 EffectFactory 创建 FaceRecognitionPlugin 并加入 EffectChain，初始化输出适配器（RTSP/RTMP）。
+1. **初始化阶段**：`main.cpp` 解析命令行参数构建 `StreamSessionConfig`，创建并启动进程级 `StreamServer`（内含共享 EventLoop + RtspServer，绑定 RTSP 端口），再创建 `StreamSession` 并 `Start(&server)` 挂载到该服务器；Session 内注册 H.264/AAC 源，按需通过 EffectFactory 创建 FaceRecognitionPlugin 并加入 EffectChain，初始化输出适配器（RTSP/RTMP）。
 
 2. **运行阶段**（serial 单线程 / parallel 3-stage 并行管线）：
    - 输入源 → 解封装 → 解码 → BGR24 转换 → EffectChain（有序执行 IEffectPlugin，完成人脸检测/识别/叠加）→ YUV420P 转换 → libx264 编码 → 输出适配器将 NAL 单元推入 RTSP 会话 → RTP 打包发送给客户端。
@@ -346,15 +357,14 @@ StreamSight 采用分层架构设计，从底层网络通信到上层业务调�
 2. **日志系统统一化**：各模块使用不同的日志输出方式，可统一为结构化日志框架，支持日志级别动态调整和文件轮转。
 3. **EffectPlugin 生态扩展**：当前仅有 FaceRecognitionPlugin，可扩展水印、马赛克、安全检测、美颜等插件。
 4. **StreamPipeline stage 间零拷贝优化**：当前 DecodedFrame/ProcessedFrame 通过 shared_ptr 传递像素数据，可改为环形缓冲区 + 指针传递减少分配开销。
-5. **RTSP 会话管理增强**：增加会话超时回收、并发流数限制和带宽统计能力。
-6. **HTTP API 文档完善**：补充 OpenAPI/Swagger 规范文档，便于前端对接和自动化测试。
-7. **测试体系扩展**：当前已有基础测试框架，可进一步提升覆盖率和增加集成测试场景。
-8. **Docker 化部署**：当前 `docker-compose.yml` 仅用于启动外部 SRS，可补充 Dockerfile 封装 StreamSight 的构建与运行，实现一键部署。
-9. **CI/CD 构建流程完善**：接入 GitHub Actions 或 Jenkins，实现自动化编译、测试和发布。
-10. **录制与多协议输出**：当前支持 RTSP 和 RTMP 输出，可扩展 MP4 录制和 HLS 切片输出能力。
-11. **EncoderPool 共享编码线程池**：收敛为进程级共享编码线程池以降低线程争抢，降低完整链路延迟。
-12. **CDN 边缘调度**：基于 `src/net/` 自研轻量 RPC 做边缘调度，**不引入 gRPC/Protobuf**。
-13. **Content Understanding 集成**：接入视频摘要、场景理解等更高级的 AI 能力。
+5. **API 控制面加固**：为管理路由补充认证/鉴权、统一错误码与失败语义，并补齐 OpenAPI/Swagger 规范文档（当前行为边界见 [api.md](api.md) 末节）。
+6. **测试体系扩展**：当前已有基础测试框架，可进一步提升覆盖率和增加集成测试场景。
+7. **Docker 化部署**：当前 `docker-compose.yml` 仅用于启动外部 SRS，可补充 Dockerfile 封装 StreamSight 的构建与运行，实现一键部署。
+8. **CI/CD 构建流程完善**：接入 GitHub Actions 或 Jenkins，实现自动化编译、测试和发布。
+9. **录制与多协议输出**：当前支持 RTSP 和 RTMP 输出，可扩展 MP4 录制和 HLS 切片输出能力。
+10. **EncoderPool 共享编码线程池**：收敛为进程级共享编码线程池以降低线程争抢，降低完整链路延迟。
+11. **CDN 边缘调度**：基于 `src/net/` 自研轻量 RPC 做边缘调度，**不引入 gRPC/Protobuf**。
+12. **Content Understanding 集成**：接入视频摘要、场景理解等更高级的 AI 能力。
 
 ---
 
@@ -380,10 +390,11 @@ StreamSight 系统架构 (数据流 / 控制流)
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                          API 服务层 (src/api/)                           │
 │                                                                         │
-│  StreamApiServer: sessions_ (唯一多流注册表)                              │
-│    GET/POST/DELETE /api/v1/sessions  ·  /api/current  ·  /api/faces      │
+│  StreamApiServer (进程级单例: 路由 + JSON + 会话注册表 + 查询代理)         │
+│    /api/current · /api/faces · /api/latency/*                            │
+│    /api/v1/sessions* (服务端流会话) · /api/v1/rtsp/sessions* (客户端统计) │
 └────────────────────────────┬────────────────────────────────────────────┘
-                             │ 创建 / 管理 StreamSession
+                             │ 创建 / 注册 / 查询 StreamSession
                              ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                        FFmpeg 管线层 (src/ffmpeg/)                       │
@@ -437,5 +448,6 @@ StreamSight 系统架构 (数据流 / 控制流)
   → YUV420P → libx264 编码 → OutputAdapter → RtspServer::PushFrame → RTP → 客户端
 
 旁路输出:
-  FrameProcessedEvent → EventBus → StreamApiServer (GET /api/v1/sessions/:id/results)
+  FrameProcessedEvent → SessionEventBus → StreamApiServer
+  (更新 /api/current、/api/events；当前事件只含帧号与时间戳)
 ```

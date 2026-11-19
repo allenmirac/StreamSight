@@ -166,7 +166,7 @@ src/
 ├── api/       HTTP REST API (StreamApiServer — session CRUD, 特效配置, 性能指标)
 ├── ai/        AI 模型加载 (FaceDetector, FaceRecognizer, FaceDatabase, FrameAnalyzer)
 ├── observe/   可观测性 (MetricsRegistry, LatencyTracer, EventBus)
-└── 3rdpart/   第三方头文件 (httplib)
+└── third_party/  第三方头文件 (httplib)
 
 tests/
 ├── unit/
@@ -209,7 +209,7 @@ docs/
 | GET | `/api/v1/sessions` | 列出所有会话 |
 | POST | `/api/v1/sessions` | 创建会话 (JSON body) |
 | GET | `/api/v1/sessions/:id` | 会话状态 + 指标 |
-| DELETE | `/api/v1/sessions/:id` | 停止并删除会话 |
+| DELETE | `/api/v1/sessions/:id` | 从注册表移除会话（不停止底层流） |
 | PUT | `/api/v1/sessions/:id/effects` | 更新特效配置 (JSON body) |
 | GET | `/api/v1/sessions/:id/results` | 按会话查询检测结果 |
 

@@ -184,7 +184,7 @@ curl "http://localhost:8080/api/events?limit=10"
 curl http://localhost:8080/api/v1/sessions
 
 # session 详情
-curl http://localhost:8080/api/v1/sessions/session_1
+curl http://localhost:8080/api/v1/sessions/sess_1
 ```
 
 ### 运行压力测试
