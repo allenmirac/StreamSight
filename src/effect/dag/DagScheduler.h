@@ -19,7 +19,6 @@
 
 #include "DagRuntime.h"
 #include "EffectDag.h"
-#include "EffectMetrics.h"
 #include "EffectWorkerPool.h"
 #include "ResultStore.h"
 
@@ -40,9 +39,9 @@ struct FrameEffectSummary {
 class DagScheduler {
  public:
   // |pool| must outlive the scheduler. Pass nullptr for a scheduler that only
-  // runs inline nodes (useful in tests).
-  DagScheduler(std::string stream_id, EffectWorkerPool* pool,
-               int stream_fps = 25);
+  // runs inline nodes (useful in tests). Stream FPS is supplied per frame via
+  // PressureSnapshot, so it is not part of scheduler construction.
+  DagScheduler(std::string stream_id, EffectWorkerPool* pool);
   ~DagScheduler();
 
   DagScheduler(const DagScheduler&) = delete;
@@ -68,9 +67,6 @@ class DagScheduler {
   ResultStore& Results() { return *results_; }
   const ResultStore& Results() const { return *results_; }
 
-  uint64_t DeadlineMisses() const { return deadline_misses_.load(); }
-  uint64_t FrameCount() const { return frame_counter_.load(); }
-
   static int64_t NowUs();
 
  private:
@@ -84,16 +80,13 @@ class DagScheduler {
   void RetirementLoop();
 
   std::string stream_id_;
-  int stream_fps_ = 25;
   EffectWorkerPool* pool_ = nullptr;
-  std::shared_ptr<EffectMetrics> metrics_;
   std::shared_ptr<ResultStore> results_;
 
   std::shared_ptr<const PlanRuntime> plan_;
 
   std::atomic<uint64_t> next_generation_{0};
   std::atomic<uint64_t> frame_counter_{0};
-  std::atomic<uint64_t> deadline_misses_{0};
 
   std::mutex retire_mutex_;
   std::condition_variable retire_cv_;

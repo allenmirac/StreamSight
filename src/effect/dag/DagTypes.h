@@ -14,7 +14,6 @@ namespace streamsight::effect {
 struct EffectBudget {
   int ai_frame_ms = 3;      // per-frame amortized async budget
   int inline_ms = 2;        // media/AI thread inline hard cap
-  int task_ms = 15;         // per async task budget
   int result_ttl_ms = 300;  // latest-result freshness
   // Multi-input PTS alignment tolerance.
   int max_pts_skew_ms = 80;

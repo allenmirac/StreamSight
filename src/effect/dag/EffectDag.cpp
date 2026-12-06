@@ -85,10 +85,6 @@ bool ParseNodeExecution(const std::string& name, NodeExecution* out) {
     *out = NodeExecution::Async;
     return true;
   }
-  if (name == "dedicated") {
-    *out = NodeExecution::Dedicated;
-    return true;
-  }
   return false;
 }
 
@@ -98,47 +94,40 @@ const char* NodeExecutionName(NodeExecution execution) {
       return "inline";
     case NodeExecution::Async:
       return "async";
-    case NodeExecution::Dedicated:
-      return "dedicated";
   }
   return "inline";
 }
 
-const char* InputPolicyName(InputPolicy policy) {
+const char* FrameAlignmentPolicyName(FrameAlignmentPolicy policy) {
   switch (policy) {
-    case InputPolicy::Wait:
-      return "wait";
-    case InputPolicy::DropLate:
+    case FrameAlignmentPolicy::Exact:
+      return "exact";
+    case FrameAlignmentPolicy::DropLate:
       return "drop_late";
-    case InputPolicy::FreezeLast:
+    case FrameAlignmentPolicy::FreezeLast:
       return "freeze_last";
-    case InputPolicy::BestEffort:
+    case FrameAlignmentPolicy::BestEffort:
       return "best_effort";
-    case InputPolicy::Latest:
-      return "latest";
   }
-  return "latest";
+  return "exact";
 }
 
-bool ParseInputPolicy(const std::string& name, InputPolicy* out) {
-  if (name == "wait") {
-    *out = InputPolicy::Wait;
+bool ParseFrameAlignmentPolicy(const std::string& name,
+                               FrameAlignmentPolicy* out) {
+  if (name.empty() || name == "exact" || name == "wait") {
+    *out = FrameAlignmentPolicy::Exact;
     return true;
   }
   if (name == "drop_late" || name == "droplate") {
-    *out = InputPolicy::DropLate;
+    *out = FrameAlignmentPolicy::DropLate;
     return true;
   }
   if (name == "freeze_last" || name == "freezelast") {
-    *out = InputPolicy::FreezeLast;
+    *out = FrameAlignmentPolicy::FreezeLast;
     return true;
   }
   if (name == "best_effort" || name == "besteffort") {
-    *out = InputPolicy::BestEffort;
-    return true;
-  }
-  if (name == "latest" || name.empty()) {
-    *out = InputPolicy::Latest;
+    *out = FrameAlignmentPolicy::BestEffort;
     return true;
   }
   return false;
@@ -488,8 +477,6 @@ bool EffectDagBuilder::Build(uint64_t generation,
     link.high_watermark = e.high_watermark;
     link.low_watermark = e.low_watermark;
     if (e.kind == EdgeKind::Frame) {
-      // Frame dependencies are same-PTS by default.
-      if (link.policy == InputPolicy::Latest) link.policy = InputPolicy::Wait;
       has_frame_out[from] = true;
       has_frame_in[to] = true;
     }
@@ -502,7 +489,7 @@ bool EffectDagBuilder::Build(uint64_t generation,
       link.from_node = kExternalNode;
       link.to_node = i;
       link.kind = EdgeKind::Frame;
-      link.policy = InputPolicy::Wait;
+      link.policy = FrameAlignmentPolicy::Exact;
       link.max_queue = 2;
       link.high_watermark = 1;
       link.low_watermark = 0;

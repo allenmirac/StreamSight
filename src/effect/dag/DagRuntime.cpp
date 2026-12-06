@@ -48,12 +48,11 @@ int64_t DagRuntime::NowUs() {
 
 DagRuntime::DagRuntime(std::shared_ptr<const EffectDag> dag,
                        std::string stream_id, EffectWorkerPool* pool,
-                       std::shared_ptr<ResultStore> store, int stream_fps)
+                       std::shared_ptr<ResultStore> store)
     : dag_(std::move(dag)),
       stream_id_(std::move(stream_id)),
       pool_(pool),
-      store_(std::move(store)),
-      stream_fps_(stream_fps > 0 ? stream_fps : 25) {
+      store_(std::move(store)) {
   const size_t n = dag_->nodes.size();
   nodes_.resize(n);
   frame_in_.resize(n);
@@ -69,7 +68,7 @@ DagRuntime::DagRuntime(std::shared_ptr<const EffectDag> dag,
   source_link_for_node_.assign(n, kExternalNode);
 
   for (size_t i = 0; i < n; ++i) {
-    nodes_[i] = std::make_unique<NodeRuntime>();
+    nodes_[i] = std::make_unique<NodeState>();
     nodes_[i]->priority = dag_->nodes[i].priority;
     // Invalid expressions are rejected by Build(); default to always here.
     TimeExpr tmp;
@@ -173,7 +172,7 @@ void DagRuntime::UpdateChokeLocked(size_t link_index) {
 
 void DagRuntime::MarkReadyLocked(size_t node) {
   if (node >= nodes_.size()) return;
-  NodeRuntime& nr = *nodes_[node];
+  NodeState& nr = *nodes_[node];
   if (nr.ready) return;
   nr.ready = true;
   ready_.push(ReadyItem{nr.priority, node});
@@ -204,7 +203,6 @@ void DagRuntime::RequestSinkLocked(size_t node) {
 void DagRuntime::ResetDemandLocked() {
   for (auto& l : links_) {
     l.frame_wanted_out = false;
-    l.result_wanted_out = false;
   }
   for (size_t i = 0; i < sink_wanted_.size(); ++i) sink_wanted_[i] = false;
   for (size_t i = 0; i < sink_done_.size(); ++i) sink_done_[i] = false;
@@ -299,7 +297,7 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
   for (size_t k = 0; k < in_links.size(); ++k) {
     const size_t li = in_links[k];
     LinkState& l = links_[li];
-    const InputPolicy policy = dag_->links[li].policy;
+    const FrameAlignmentPolicy policy = dag_->links[li].policy;
     if (!l.frames.empty()) {
       sel[k].env = l.frames.front();
       sel[k].valid = true;
@@ -307,7 +305,7 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
       min_pts = std::min(min_pts, sel[k].env.pts_us);
       continue;
     }
-    if (policy == InputPolicy::FreezeLast || policy == InputPolicy::BestEffort) {
+    if (policy == FrameAlignmentPolicy::FreezeLast || policy == FrameAlignmentPolicy::BestEffort) {
       if (!l.has_last_frame) return false;
       sel[k].env = l.last_frame;
       sel[k].use_last = true;
@@ -316,7 +314,7 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
       min_pts = std::min(min_pts, sel[k].env.pts_us);
       continue;
     }
-    return false;  // Wait / DropLate: wait for the missing input
+    return false;  // Exact / DropLate: wait for the missing input
   }
   if (!std::all_of(sel.begin(), sel.end(),
                    [](const Selection& s) { return s.valid; })) {
@@ -328,15 +326,14 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
     for (size_t k = 0; k < in_links.size(); ++k) {
       const size_t li = in_links[k];
       LinkState& l = links_[li];
-      const InputPolicy policy = dag_->links[li].policy;
+      const FrameAlignmentPolicy policy = dag_->links[li].policy;
       if (sel[k].use_last || l.frames.empty()) continue;
       if (l.frames.front().pts_us >= target - max_skew_us) continue;
       l.pts_skew_ms = (target - min_pts) / 1000;
       switch (policy) {
-        case InputPolicy::Wait:
-        case InputPolicy::Latest:
+        case FrameAlignmentPolicy::Exact:
           return false;
-        case InputPolicy::DropLate:
+        case FrameAlignmentPolicy::DropLate:
           while (!l.frames.empty() && l.frames.front().pts_us < target) {
             l.frames.pop_front();
             l.dropped++;
@@ -344,12 +341,12 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
           if (l.frames.empty()) return false;
           sel[k].env = l.frames.front();
           break;
-        case InputPolicy::FreezeLast:
+        case FrameAlignmentPolicy::FreezeLast:
           if (!l.has_last_frame) return false;
           sel[k].env = l.last_frame;
           sel[k].use_last = true;
           break;
-        case InputPolicy::BestEffort:
+        case FrameAlignmentPolicy::BestEffort:
           break;
       }
     }
@@ -359,37 +356,34 @@ bool DagRuntime::TryConsumeAlignedLocked(size_t node, int64_t /*now_us*/,
   for (size_t k = 0; k < in_links.size(); ++k) {
     const size_t li = in_links[k];
     LinkState& l = links_[li];
-    const InputPolicy policy = dag_->links[li].policy;
+    const FrameAlignmentPolicy policy = dag_->links[li].policy;
     if (sel[k].use_last) continue;
     const int64_t p = sel[k].env.pts_us;
     if (p == target) continue;
-    if (p < target) {
-      l.pts_skew_ms = (target - p) / 1000;
-      switch (policy) {
-        case InputPolicy::Wait:
-        case InputPolicy::Latest:
+    // DropLate above may have advanced this head past the chosen target;
+    // that frame can no longer be paired.
+    if (p > target) return false;
+    l.pts_skew_ms = (target - p) / 1000;
+    switch (policy) {
+      case FrameAlignmentPolicy::Exact:
+        return false;
+      case FrameAlignmentPolicy::DropLate:
+        while (!l.frames.empty() && l.frames.front().pts_us < target) {
+          l.frames.pop_front();
+          l.dropped++;
+        }
+        if (l.frames.empty() || l.frames.front().pts_us != target) {
           return false;
-        case InputPolicy::DropLate:
-          while (!l.frames.empty() && l.frames.front().pts_us < target) {
-            l.frames.pop_front();
-            l.dropped++;
-          }
-          if (l.frames.empty() || l.frames.front().pts_us != target) {
-            return false;
-          }
-          sel[k].env = l.frames.front();
-          break;
-        case InputPolicy::FreezeLast:
-          if (!l.has_last_frame) return false;
-          sel[k].env = l.last_frame;
-          sel[k].use_last = true;
-          break;
-        case InputPolicy::BestEffort:
-          break;
-      }
-    } else {
-      // This input is ahead of the chosen target: wait for the others.
-      return false;
+        }
+        sel[k].env = l.frames.front();
+        break;
+      case FrameAlignmentPolicy::FreezeLast:
+        if (!l.has_last_frame) return false;
+        sel[k].env = l.last_frame;
+        sel[k].use_last = true;
+        break;
+      case FrameAlignmentPolicy::BestEffort:
+        break;
     }
   }
 
@@ -438,13 +432,13 @@ bool DagRuntime::StrictResultsReadyLocked(size_t node, int64_t pts_us) {
   return true;
 }
 
-bool DagRuntime::BreakerOpenLocked(const NodeRuntime& nr,
+bool DagRuntime::BreakerOpenLocked(const NodeState& nr,
                                    int64_t now_us) const {
   if (!nr.breaker_open.load(std::memory_order_relaxed)) return false;
   return now_us < nr.breaker_open_until_us.load(std::memory_order_relaxed);
 }
 
-void DagRuntime::RecordOutcomeLocked(NodeRuntime* nr, bool ok,
+void DagRuntime::RecordOutcomeLocked(NodeState* nr, bool ok,
                                      int64_t elapsed_us, bool timed_out,
                                      int64_t now_us,
                                      const std::string& node_id) {
@@ -556,7 +550,7 @@ void DagRuntime::ForwardFrameLocked(size_t node, const FrameEnvelope& frame) {
 }
 
 bool DagRuntime::ApplyLatestInline(size_t node, const FrameEnvelope& frame,
-                                   NodeRuntime* nr) {
+                                   NodeState* nr) {
   const DagNode& cfg = dag_->nodes[node];
   if (!cfg.desc.supports_apply_result || !frame.buffer) return false;
   std::string key;
@@ -602,7 +596,7 @@ bool DagRuntime::ApplyLatestInline(size_t node, const FrameEnvelope& frame,
 }
 
 bool DagRuntime::SubmitAnalysis(size_t node, const FrameEnvelope& frame,
-                                int64_t now_us, NodeRuntime* nr) {
+                                int64_t now_us, NodeState* nr) {
   const DagNode& cfg = dag_->nodes[node];
   if (!pool_ || !frame.buffer) return false;
 
@@ -678,7 +672,7 @@ bool DagRuntime::SubmitAnalysis(size_t node, const FrameEnvelope& frame,
                release](WorkerContext&) {
     if (release->armed) release->armed = false;  // OnAsyncDone decrements
     DagRuntime* self = self_keep.get();
-    NodeRuntime& n = *self->nodes_[index];
+    NodeState& n = *self->nodes_[index];
     // latest-wins: a newer submission superseded this frame.
     if (n.latest_seq.load(std::memory_order_relaxed) != seq) {
       n.stale_results.fetch_add(1, std::memory_order_relaxed);
@@ -723,7 +717,7 @@ void DagRuntime::OnAsyncDone(size_t node_index, uint64_t seq,
                              bool timed_out, int64_t pts_us,
                              int64_t frame_id) {
   if (node_index >= nodes_.size()) return;
-  NodeRuntime& nr = *nodes_[node_index];
+  NodeState& nr = *nodes_[node_index];
   const int64_t now_us = NowUs();
   std::lock_guard<std::mutex> lock(mutex_);
   RecordOutcomeLocked(&nr, ok, elapsed_us, timed_out, now_us,
@@ -765,7 +759,7 @@ void DagRuntime::OnAsyncDone(size_t node_index, uint64_t seq,
 
 bool DagRuntime::Activate(size_t node, int64_t now_us) {
   const DagNode& cfg = dag_->nodes[node];
-  NodeRuntime& nr = *nodes_[node];
+  NodeState& nr = *nodes_[node];
   const bool forwards = cfg.desc.modifies_frame;
 
   // The inline deadline has passed. Account pending non-critical analysis as
@@ -891,11 +885,7 @@ bool DagRuntime::Activate(size_t node, int64_t now_us) {
       }
       inline_used_us_ += elapsed;
 
-      bool forward = ok;
-      if (!ok) {
-        forward = cfg.on_error == OnError::Passthrough ||
-                  cfg.on_error == OnError::FailGraph;
-      }
+      bool forward = ok || cfg.on_error == OnError::Passthrough;
       if (forward) {
         std::lock_guard<std::mutex> lock(mutex_);
         ForwardFrameLocked(node, primary);
@@ -966,7 +956,7 @@ void DagRuntime::EndFrame() {
   for (size_t li = 0; li < links_.size(); ++li) {
     LinkState& l = links_[li];
     // Preserve frozen frames; borrowed buffers die with this media call.
-    if (dag_->links[li].policy == InputPolicy::FreezeLast &&
+    if (dag_->links[li].policy == FrameAlignmentPolicy::FreezeLast &&
         l.has_last_frame && l.last_frame.buffer &&
         !l.last_frame.buffer->OwnsData()) {
       l.last_frame.buffer = FrameBuffer::CopyOf(*l.last_frame.buffer);
@@ -1006,7 +996,7 @@ bool DagRuntime::GetNodeStats(const std::string& node_id,
     }
   }
   if (index == dag_->nodes.size()) return false;
-  const NodeRuntime& nr = *nodes_[index];
+  const NodeState& nr = *nodes_[index];
   out->calls = nr.calls.load();
   out->errors = nr.errors.load();
   out->timeouts = nr.timeouts.load();

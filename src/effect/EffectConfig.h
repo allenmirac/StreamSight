@@ -40,7 +40,7 @@ struct EffectEdgeConfig {
   std::string to;
   std::string kind = "latest";  // strict | latest | frame
   std::string result_key;
-  InputPolicy policy = InputPolicy::Latest;
+  FrameAlignmentPolicy policy = FrameAlignmentPolicy::Exact;
 };
 
 struct EffectConfig {

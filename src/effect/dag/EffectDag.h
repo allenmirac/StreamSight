@@ -22,12 +22,11 @@
 
 namespace streamsight::effect {
 
-enum class NodeExecution { Inline, Async, Dedicated };
+enum class NodeExecution { Inline, Async };
 
 enum class OnError {
   Passthrough,  // forward the input frame without the plugin's output
   Skip,         // drop this node's output
-  FailGraph,    // strict/test mode: surface the failure
 };
 
 enum class EdgeKind {
@@ -36,13 +35,13 @@ enum class EdgeKind {
   Frame,         // producer mutates the frame; consumer sees it
 };
 
-// How a node aligns multiple Frame inputs.
-enum class InputPolicy {
-  Wait,        // all inputs must carry the same PTS
+// How a node aligns multiple Frame inputs. Applies to Frame edges only;
+// result edges use StrictResult/LatestResult semantics instead.
+enum class FrameAlignmentPolicy {
+  Exact,       // all inputs must carry the same PTS
   DropLate,    // drop inputs that lag beyond max_pts_skew_ms
   FreezeLast,  // reuse the previous frame for missing/late inputs
   BestEffort,  // process with whatever is available
-  Latest,      // result inputs: use the newest result at or before PTS
 };
 
 struct DagNode {
@@ -62,9 +61,6 @@ struct DagNode {
   std::vector<std::string> consumes;  // result keys (incoming edges)
   std::string enable_expr = "always";
   OnError on_error = OnError::Passthrough;
-  std::string config_json;  // per-node config
-
-  bool IsAsync() const { return execution != NodeExecution::Inline; }
 };
 
 // Build-time edge declaration with string node ids. Consumed by
@@ -74,7 +70,7 @@ struct DagEdge {
   std::string to;
   EdgeKind kind = EdgeKind::LatestResult;
   std::string result_key;  // for result edges
-  InputPolicy policy = InputPolicy::Latest;
+  FrameAlignmentPolicy policy = FrameAlignmentPolicy::Exact;
   size_t max_queue = 2;
   size_t high_watermark = 1;
   size_t low_watermark = 0;
@@ -87,7 +83,7 @@ struct DagLink {
   size_t to_node = 0;
   EdgeKind kind = EdgeKind::LatestResult;
   std::string result_key;
-  InputPolicy policy = InputPolicy::Latest;
+  FrameAlignmentPolicy policy = FrameAlignmentPolicy::Exact;
   size_t max_queue = 2;
   size_t high_watermark = 1;
   size_t low_watermark = 0;
@@ -108,7 +104,7 @@ struct EffectDag {
   std::vector<size_t> active_source_nodes;
   std::vector<size_t> active_sink_nodes;
   std::vector<size_t> inline_order;  // inline nodes, topological order
-  std::vector<size_t> async_order;   // Async + Dedicated nodes, topological order
+  std::vector<size_t> async_order;   // async nodes, topological order
   EffectBudget budget;
   int estimated_critical_path_ms = 0;
 };
@@ -144,8 +140,8 @@ const char* EdgeKindName(EdgeKind kind);
 bool ParseEdgeKind(const std::string& name, EdgeKind* out);
 bool ParseNodeExecution(const std::string& name, NodeExecution* out);
 const char* NodeExecutionName(NodeExecution execution);
-const char* InputPolicyName(InputPolicy policy);
-bool ParseInputPolicy(const std::string& name, InputPolicy* out);
+const char* FrameAlignmentPolicyName(FrameAlignmentPolicy policy);
+bool ParseFrameAlignmentPolicy(const std::string& name, FrameAlignmentPolicy* out);
 
 // Builder: add nodes (disabled nodes are dropped), add edges, then Build().
 // Consumed result keys are resolved against produced keys; an implicit

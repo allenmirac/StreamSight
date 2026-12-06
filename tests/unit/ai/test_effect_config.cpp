@@ -14,7 +14,7 @@ using streamsight::effect::EffectConfig;
 TEST(EffectConfig, ParsesV2PluginsAndBudget) {
   const std::string json = R"({
     "version": 2,
-    "budget": {"ai_frame_ms": 4, "inline_ms": 3, "task_ms": 20,
+    "budget": {"ai_frame_ms": 4, "inline_ms": 3,
                "result_ttl_ms": 250},
     "plugins": [
       {"id": "face", "type": "FaceRecognition", "execution": "async",
@@ -36,7 +36,6 @@ TEST(EffectConfig, ParsesV2PluginsAndBudget) {
   EXPECT_FALSE(cfg.from_legacy_v1);
   EXPECT_EQ(cfg.budget.ai_frame_ms, 4);
   EXPECT_EQ(cfg.budget.inline_ms, 3);
-  EXPECT_EQ(cfg.budget.task_ms, 20);
   EXPECT_EQ(cfg.budget.result_ttl_ms, 250);
   ASSERT_EQ(cfg.plugins.size(), 2u);
   EXPECT_EQ(cfg.plugins[0].id, "face");
@@ -169,6 +168,41 @@ TEST(EffectConfig, BuildDagFromV2ConfigWithTestPlugins) {
     }
   }
   EXPECT_TRUE(found);
+}
+
+TEST(EffectConfig, RejectsRemovedOrUnknownEnums) {
+  streamsight::effect::EffectConfig cfg;
+  std::string err;
+
+  // fail_graph was removed because the runtime never implemented it.
+  EXPECT_FALSE(streamsight::effect::EffectConfig::Parse(
+      R"({"plugins":[{"id":"x","type":"FaceRecognition","on_error":"fail_graph"}]})",
+      &cfg, &err));
+  EXPECT_NE(err.find("invalid on_error"), std::string::npos);
+
+  // "latest" is not a frame alignment policy; it was removed.
+  EXPECT_FALSE(streamsight::effect::EffectConfig::Parse(
+      R"({"plugins":[{"id":"x","type":"FaceRecognition"}],"edges":[{"from":"x","to":"x","policy":"latest"}]})",
+      &cfg, &err));
+  EXPECT_NE(err.find("invalid edge policy"), std::string::npos);
+
+  // Dedicated was never distinct from Async.
+  auto& registry = streamsight::effect::PluginRegistry::Instance();
+  streamsight::effect::PluginDescriptor desc;
+  desc.id = "EnumTestPlugin";
+  registry.Register(
+      "EnumTestPlugin", desc,
+      [](const std::string&) -> std::shared_ptr<streamsight::effect::IEffectPlugin> {
+        return streamsight::effect::test::MakeInlineWriter("enum");
+      });
+  ASSERT_TRUE(streamsight::effect::EffectConfig::Parse(
+      R"({"plugins":[{"id":"x","type":"EnumTestPlugin","execution":"dedicated"}]})",
+      &cfg, &err)) << err;
+  std::shared_ptr<streamsight::effect::EffectDag> dag;
+  streamsight::effect::BuildError build_err;
+  EXPECT_FALSE(
+      streamsight::effect::BuildDagFromConfig(cfg, 1, &dag, &build_err));
+  EXPECT_NE(build_err.message.find("invalid execution"), std::string::npos);
 }
 
 TEST(PluginRegistry, HasBuiltInFaceRecognitionDescriptor) {

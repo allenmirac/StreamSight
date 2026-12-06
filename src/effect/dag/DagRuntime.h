@@ -30,6 +30,7 @@
 
 namespace streamsight::effect {
 
+// 媒体管线每帧喂给运行时背压的外部信号
 struct PressureSnapshot {
   float decode_fill = 0.0f;
   float process_fill = 0.0f;
@@ -38,16 +39,19 @@ struct PressureSnapshot {
   int stream_fps = 25;
 };
 
+// 帧负载
 struct FrameEnvelope {
   std::shared_ptr<FrameBuffer> buffer;
   int64_t pts_us = 0;
 };
 
+// 结果负载
 struct ResultEnvelope {
   EffectResult result;
   int64_t pts_us = 0;
 };
 
+// 
 struct LinkRuntimeStats {
   size_t frame_queue = 0;
   size_t result_queue = 0;
@@ -57,6 +61,7 @@ struct LinkRuntimeStats {
   int64_t pts_skew_ms = 0;
 };
 
+// NodeRuntime的只读区域
 struct NodeRuntimeStats {
   uint64_t calls = 0, errors = 0, timeouts = 0;
   uint64_t skipped_sample = 0, skipped_budget = 0, skipped_pressure = 0;
@@ -71,8 +76,7 @@ struct NodeRuntimeStats {
 class DagRuntime : public std::enable_shared_from_this<DagRuntime> {
  public:
   DagRuntime(std::shared_ptr<const EffectDag> dag, std::string stream_id,
-             EffectWorkerPool* pool, std::shared_ptr<ResultStore> store,
-             int stream_fps);
+             EffectWorkerPool* pool, std::shared_ptr<ResultStore> store);
   ~DagRuntime();
 
   DagRuntime(const DagRuntime&) = delete;
@@ -128,29 +132,39 @@ class DagRuntime : public std::enable_shared_from_this<DagRuntime> {
   static int64_t NowUs();
 
  private:
+  // DagLink的运行时状态
   struct LinkState {
+    // 有界队列
     std::deque<FrameEnvelope> frames;
     std::deque<ResultEnvelope> results;
+    // 存储最新的结果
     FrameEnvelope last_frame;
     ResultEnvelope last_result;
     bool has_last_frame = false;
     bool has_last_result = false;
+    // 上游 demand 标记
     bool frame_wanted_out = false;
-    bool result_wanted_out = false;
+    // 高低水位背压，ForwardFrame 遇到Block直接不推
     bool blocked = false;
     uint64_t choke_events = 0;
+    // 诊断计数
     uint64_t dropped = 0;
+
     int64_t last_pts_us = -1;
     int64_t pts_skew_ms = 0;
   };
 
-  struct NodeRuntime {
+  // 节点的运行状态
+  struct NodeState {
+    // 调度
     bool ready = false;
     int priority = 100;
+    // 异步生命周期
     std::atomic<int> inflight{0};
     std::atomic<uint64_t> latest_seq{0};
     std::atomic<int64_t> last_submit_us{0};
     std::atomic<int64_t> last_result_us{0};
+    // 健康度
     std::atomic<uint64_t> calls{0};
     std::atomic<uint64_t> errors{0};
     std::atomic<uint64_t> timeouts{0};
@@ -196,13 +210,13 @@ class DagRuntime : public std::enable_shared_from_this<DagRuntime> {
   void PublishInlineResultLocked(size_t node, EffectResult result,
                                  int64_t pts_us, int64_t frame_id);
   bool ApplyLatestInline(size_t node, const FrameEnvelope& frame,
-                         NodeRuntime* nr);
+                         NodeState* nr);
   bool SubmitAnalysis(size_t node, const FrameEnvelope& frame, int64_t now_us,
-                      NodeRuntime* nr);
-  void RecordOutcomeLocked(NodeRuntime* nr, bool ok, int64_t elapsed_us,
+                      NodeState* nr);
+  void RecordOutcomeLocked(NodeState* nr, bool ok, int64_t elapsed_us,
                            bool timed_out, int64_t now_us,
                            const std::string& node_id);
-  bool BreakerOpenLocked(const NodeRuntime& nr, int64_t now_us) const;
+  bool BreakerOpenLocked(const NodeState& nr, int64_t now_us) const;
   void ResetDemandLocked();
   void FillResultMetadata(EffectResult* result, int64_t pts_us,
                           int64_t frame_id, bool stale);
@@ -212,11 +226,10 @@ class DagRuntime : public std::enable_shared_from_this<DagRuntime> {
   std::string stream_id_;
   EffectWorkerPool* pool_ = nullptr;
   std::shared_ptr<ResultStore> store_;
-  int stream_fps_ = 25;
 
   mutable std::mutex mutex_;
   std::vector<LinkState> links_;
-  std::vector<std::unique_ptr<NodeRuntime>> nodes_;
+  std::vector<std::unique_ptr<NodeState>> nodes_;
   std::vector<std::vector<size_t>> frame_in_;
   std::vector<std::vector<size_t>> frame_out_;
   std::vector<std::vector<size_t>> result_in_;

@@ -136,7 +136,6 @@ set(EFFECT_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/DagRuntime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/ResultStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/EffectWorkerPool.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/EffectMetrics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/DagScheduler.cpp
 )
 

@@ -73,7 +73,7 @@ bool BuildDag(const EffectDagBuilder& builder, uint64_t generation,
 std::shared_ptr<DagRuntime> MakeRuntime(const std::shared_ptr<EffectDag>& dag,
                                         const std::shared_ptr<ResultStore>& s) {
   auto runtime =
-      std::make_shared<DagRuntime>(dag, "test", nullptr, s, 25);
+      std::make_shared<DagRuntime>(dag, "test", nullptr, s);
   s->SetCurrentGeneration(dag->generation);
   return runtime;
 }
@@ -166,7 +166,7 @@ TEST(DagRuntime, MultiInputWaitRunsOnlyWhenPtsMatches) {
   ea.from = "a";
   ea.to = "blend";
   ea.kind = EdgeKind::Frame;
-  ea.policy = InputPolicy::Wait;
+  ea.policy = FrameAlignmentPolicy::Exact;
   DagEdge eb = ea;
   eb.from = "b";
   builder.AddEdge(ea);
@@ -209,7 +209,7 @@ TEST(DagRuntime, MultiInputFreezeLastUsesPreviousFrame) {
   ea.from = "a";
   ea.to = "blend";
   ea.kind = EdgeKind::Frame;
-  ea.policy = InputPolicy::FreezeLast;
+  ea.policy = FrameAlignmentPolicy::FreezeLast;
   DagEdge eb = ea;
   eb.from = "b";
   builder.AddEdge(ea);
@@ -249,7 +249,7 @@ TEST(DagRuntime, MultiInputDropLateDropsLaggingFrames) {
   ea.from = "a";
   ea.to = "blend";
   ea.kind = EdgeKind::Frame;
-  ea.policy = InputPolicy::DropLate;
+  ea.policy = FrameAlignmentPolicy::DropLate;
   DagEdge eb = ea;
   eb.from = "b";
   builder.AddEdge(ea);
@@ -292,7 +292,7 @@ TEST(DagRuntime, LinkChokeIsPerLinkAndUnchokesOnConsume) {
 
   auto store = std::make_shared<ResultStore>();
   store->SetCurrentGeneration(dag->generation);
-  auto runtime = std::make_shared<DagRuntime>(dag, "test", nullptr, store, 25);
+  auto runtime = std::make_shared<DagRuntime>(dag, "test", nullptr, store);
   const size_t link = FindFrameLink(*dag, "a", "b");
   ASSERT_NE(link, static_cast<size_t>(-1));
 
@@ -481,7 +481,7 @@ TEST(DagPatchTest, RebuildsDeclaredEdgesFromRuntimeLinks) {
       ++frame_edges;
       EXPECT_EQ(from, "src");
       EXPECT_EQ(to, "sink");
-      EXPECT_EQ(link.policy, InputPolicy::Wait);
+      EXPECT_EQ(link.policy, FrameAlignmentPolicy::Exact);
     }
   }
   EXPECT_EQ(latest_edges, 1);

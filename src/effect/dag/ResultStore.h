@@ -28,7 +28,7 @@ class ResultStore {
   // Set when a new plan is published. Old-generation publishes are dropped.
   void SetCurrentGeneration(uint64_t generation);
   uint64_t CurrentGeneration() const;
-
+  // 跨线程发布结果
   void Publish(const std::string& key,
                std::shared_ptr<const EffectResult> result);
 

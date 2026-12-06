@@ -51,12 +51,9 @@ int64_t DagScheduler::NowUs() {
       .count();
 }
 
-DagScheduler::DagScheduler(std::string stream_id, EffectWorkerPool* pool,
-                           int stream_fps)
+DagScheduler::DagScheduler(std::string stream_id, EffectWorkerPool* pool)
     : stream_id_(std::move(stream_id)),
-      stream_fps_(stream_fps > 0 ? stream_fps : 25),
       pool_(pool),
-      metrics_(std::make_shared<EffectMetrics>(stream_id_)),
       results_(std::make_shared<ResultStore>()) {
   retire_thread_ = std::thread(&DagScheduler::RetirementLoop, this);
 }
@@ -96,8 +93,7 @@ uint64_t DagScheduler::ApplyDag(std::shared_ptr<const EffectDag> dag) {
   }
 
   auto runtime =
-      std::make_shared<DagRuntime>(plan_dag, stream_id_, pool_, results_,
-                                   stream_fps_);
+      std::make_shared<DagRuntime>(plan_dag, stream_id_, pool_, results_);
   auto rt = std::make_shared<PlanRuntime>();
   rt->dag = plan_dag;
   rt->runtime = runtime;
@@ -111,7 +107,10 @@ uint64_t DagScheduler::ApplyDag(std::shared_ptr<const EffectDag> dag) {
       std::atomic_exchange(&plan_, published);
   if (old) QueueRetirement(std::move(old));
 
-  metrics_->RecordPlanSwap(generation);
+  auto& registry = streamsight::observe::MetricsRegistry::Instance();
+  registry.IncCounter("effect", stream_id_ + ".dag.plan_swaps_total");
+  registry.SetGauge("effect", stream_id_ + ".dag.plan_generation",
+                    static_cast<double>(generation));
   return generation;
 }
 
@@ -143,12 +142,11 @@ void DagScheduler::OnFrame(FrameView frame,
   const int64_t deadline = NowUs() + inline_budget_us;
   FrameEnvelope out;
   const bool ok = rt->runtime->PullSink(deadline, &out);
-  if (!ok) {
-    deadline_misses_.fetch_add(1, std::memory_order_relaxed);
-  } else if (out.buffer && out.buffer->data && out.buffer->data != frame.data &&
-             out.buffer->width == frame.width &&
-             out.buffer->height == frame.height &&
-             out.buffer->linesize == frame.linesize) {
+  // Deadline misses are counted inside DagRuntime (per pull request).
+  if (ok && out.buffer && out.buffer->data && out.buffer->data != frame.data &&
+      out.buffer->width == frame.width &&
+      out.buffer->height == frame.height &&
+      out.buffer->linesize == frame.linesize) {
     // A future async transform may hand back a different pixel buffer.
     // The caller owns the input view for this frame, so copy the sink
     // output back into it (row-wise to respect linesize).
@@ -301,7 +299,6 @@ std::string DagScheduler::SnapshotJson() const {
      << ",\"estimated_critical_path_ms\":" << dag.estimated_critical_path_ms
      << ",\"budget\":{\"ai_frame_ms\":" << dag.budget.ai_frame_ms
      << ",\"inline_ms\":" << dag.budget.inline_ms
-     << ",\"task_ms\":" << dag.budget.task_ms
      << ",\"result_ttl_ms\":" << dag.budget.result_ttl_ms
      << ",\"max_pts_skew_ms\":" << dag.budget.max_pts_skew_ms << "}}"
      << ",\"nodes\":[";

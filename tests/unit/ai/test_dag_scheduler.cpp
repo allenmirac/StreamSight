@@ -91,7 +91,7 @@ TEST(DagScheduler, InlineWriterRunsAndMutatesFrame) {
   auto dag = BuildDag(builder);
   ASSERT_NE(dag, nullptr);
 
-  DagScheduler scheduler("s", nullptr, 25);
+  DagScheduler scheduler("s", nullptr);
   EXPECT_EQ(scheduler.ApplyDag(dag), 1u);
   ASSERT_NE(scheduler.CurrentDag(), nullptr);
 
@@ -115,7 +115,7 @@ TEST(DagScheduler, AsyncAnalysisThenApplyLatestResult) {
   auto dag = BuildDag(builder);
 
   EffectWorkerPool pool(1, 16);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   ASSERT_EQ(scheduler.ApplyDag(dag), 1u);
 
   std::vector<uint8_t> pixels(48, 0);
@@ -151,7 +151,7 @@ TEST(DagScheduler, StrictConsumerRunsOnlyWhenProducerProduced) {
   builder.AddEdge(e);
   auto dag = BuildDag(builder);
 
-  DagScheduler scheduler("s", nullptr, 25);
+  DagScheduler scheduler("s", nullptr);
   scheduler.ApplyDag(dag);
   std::vector<uint8_t> pixels(48, 0);
   scheduler.OnFrame(MakeFrame(pixels, 1), Pressure());
@@ -181,7 +181,7 @@ TEST(DagScheduler, StrictConsumerSkippedWhenProducerFails) {
   builder.AddEdge(e);
   auto dag = BuildDag(builder);
 
-  DagScheduler scheduler("s", nullptr, 25);
+  DagScheduler scheduler("s", nullptr);
   scheduler.ApplyDag(dag);
   std::vector<uint8_t> pixels(48, 0);
   scheduler.OnFrame(MakeFrame(pixels, 1), Pressure());
@@ -198,7 +198,7 @@ TEST(DagScheduler, SamplingLimitsAsyncSubmissions) {
   auto dag = BuildDag(builder);
 
   EffectWorkerPool pool(1, 64);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   DagNode* node = &dag->nodes[0];
   node->sample_fps = 5;  // modify before publication (plan still local)
   scheduler.ApplyDag(dag);
@@ -236,14 +236,13 @@ TEST(DagScheduler, SlowAnalysisDownsamplesInsteadOfSkippingForever) {
   EffectBudget budget;
   budget.ai_frame_ms = 15;
   budget.inline_ms = 10;
-  budget.task_ms = 100;
   builder.SetBudget(budget);
   std::shared_ptr<EffectDag> dag;
   BuildError err;
   ASSERT_TRUE(builder.Build(1, &dag, &err)) << err.message;
 
   EffectWorkerPool pool(1, 64);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   scheduler.ApplyDag(dag);
 
   std::vector<uint8_t> pixels(48, 0);
@@ -277,7 +276,7 @@ TEST(DagScheduler, LatestWinsDropsSupersededTasks) {
   auto dag = BuildDag(builder);
 
   EffectWorkerPool pool(1, 16);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   scheduler.ApplyDag(dag);
 
   // Block the only worker so all three submissions pile up in the queue.
@@ -318,7 +317,7 @@ TEST(DagScheduler, ExpiredResultIsNotApplied) {
   builder.AddNode(MakeNode("face", face, NodeExecution::Async, 100, {"faces"}));
   auto dag = BuildDag(builder);
 
-  DagScheduler scheduler("s", nullptr, 25);
+  DagScheduler scheduler("s", nullptr);
   const uint64_t gen = scheduler.ApplyDag(dag);
 
   auto stale = std::make_shared<EffectResult>();
@@ -353,7 +352,7 @@ TEST(DagScheduler, InlineBudgetSkipsNonCriticalNode) {
   builder.SetBudget(budget);
   auto dag = BuildDag(builder);
 
-  DagScheduler scheduler("s", nullptr, 25);
+  DagScheduler scheduler("s", nullptr);
   scheduler.ApplyDag(dag);
 
   std::vector<uint8_t> pixels(48, 0);
@@ -376,7 +375,7 @@ TEST(DagScheduler, HighPressureSkipsAsyncButKeepsWrites) {
   auto dag = BuildDag(builder);
 
   EffectWorkerPool pool(1, 16);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   scheduler.ApplyDag(dag);
 
   std::vector<uint8_t> pixels(48, 0);
@@ -395,7 +394,7 @@ TEST(DagScheduler, BreakerOpensAfterRepeatedFailures) {
   auto dag = BuildDag(builder);
 
   EffectWorkerPool pool(1, 32);
-  DagScheduler scheduler("s", &pool, 25);
+  DagScheduler scheduler("s", &pool);
   scheduler.ApplyDag(dag);
 
   std::vector<uint8_t> pixels(48, 0);
@@ -418,7 +417,7 @@ TEST(DagScheduler, SnapshotJsonContainsDagAndNodeHealth) {
   builder.AddNode(MakeNode("writer", writer, NodeExecution::Inline, 10));
   auto dag = BuildDag(builder, 9);
 
-  DagScheduler scheduler("stream-a", nullptr, 25);
+  DagScheduler scheduler("stream-a", nullptr);
   scheduler.ApplyDag(dag);
   std::vector<uint8_t> pixels(48, 0);
   scheduler.OnFrame(MakeFrame(pixels, 1), Pressure());

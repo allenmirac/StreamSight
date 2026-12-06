@@ -97,8 +97,7 @@ bool StreamSession::Start(StreamServer* server) {
                   << " " << build_error.message << "; AI disabled" << std::endl;
       } else {
         auto scheduler = std::make_shared<streamsight::effect::DagScheduler>(
-            cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool(),
-            cfg_.fps);
+            cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool());
         scheduler->ApplyDag(dag);
         std::atomic_store(&dag_scheduler_, scheduler);
         std::cout << "[StreamSession] DAG generation="
@@ -247,8 +246,7 @@ bool StreamSession::UpdateEffects(const std::string& effects_json) {
   auto scheduler = std::atomic_load(&dag_scheduler_);
   if (!scheduler) {
     scheduler = std::make_shared<streamsight::effect::DagScheduler>(
-        cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool(),
-        cfg_.fps);
+        cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool());
     std::atomic_store(&dag_scheduler_, scheduler);
   }
   scheduler->ApplyDag(dag);  // whole-graph atomic swap

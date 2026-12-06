@@ -28,6 +28,7 @@ struct WorkerContext {
   std::unordered_map<std::string, std::shared_ptr<void>> resources;
 };
 
+// 进程级有界执行器，根据((node_id, seq, task))来调度
 class EffectWorkerPool {
  public:
   using Task = std::function<void(WorkerContext&)>;

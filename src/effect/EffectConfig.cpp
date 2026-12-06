@@ -426,10 +426,11 @@ bool ParsePlugin(const JsonValue& v, size_t index, EffectPluginConfig* out,
   const std::string on_error = GetString(Find(v, "on_error"), "passthrough");
   if (on_error == "skip") {
     out->on_error = OnError::Skip;
-  } else if (on_error == "fail_graph") {
-    out->on_error = OnError::FailGraph;
-  } else {
+  } else if (on_error == "passthrough") {
     out->on_error = OnError::Passthrough;
+  } else {
+    if (error) *error = "invalid on_error: " + on_error;
+    return false;
   }
 
   const JsonValue* cfg = Find(v, "config");
@@ -442,14 +443,12 @@ bool ParseBudget(const JsonValue& root, EffectBudget* out) {
   if (!b || b->type != JsonValue::Type::Object) return true;
   out->ai_frame_ms = GetInt(Find(*b, "ai_frame_ms"), out->ai_frame_ms);
   out->inline_ms = GetInt(Find(*b, "inline_ms"), out->inline_ms);
-  out->task_ms = GetInt(Find(*b, "task_ms"), out->task_ms);
   out->result_ttl_ms =
       GetInt(Find(*b, "result_ttl_ms"), out->result_ttl_ms);
   out->max_pts_skew_ms =
       GetInt(Find(*b, "max_pts_skew_ms"), out->max_pts_skew_ms);
   if (out->ai_frame_ms < 0) out->ai_frame_ms = 0;
   if (out->inline_ms < 0) out->inline_ms = 0;
-  if (out->task_ms < 1) out->task_ms = 1;
   if (out->result_ttl_ms < 0) out->result_ttl_ms = 0;
   if (out->max_pts_skew_ms < 0) out->max_pts_skew_ms = 0;
   return true;
@@ -533,8 +532,8 @@ bool EffectConfig::Parse(const std::string& json, EffectConfig* out,
       edge.to = GetString(Find(e, "to"));
       edge.kind = GetString(Find(e, "kind"), "latest");
       edge.result_key = GetString(Find(e, "result_key"));
-      const std::string policy = GetString(Find(e, "policy"), "latest");
-      if (!ParseInputPolicy(policy, &edge.policy)) {
+      const std::string policy = GetString(Find(e, "policy"), "exact");
+      if (!ParseFrameAlignmentPolicy(policy, &edge.policy)) {
         if (error) {
           *error = "invalid edge policy: " + policy;
         }
@@ -622,7 +621,6 @@ bool BuildDagFromConfig(const EffectConfig& config, uint64_t generation,
     node.enable_expr = pc.enable_expr;
     node.on_error = pc.on_error;
     node.critical = desc.modifies_frame;
-    node.config_json = pc.config_json;
 
     builder.AddNode(std::move(node));
   }
