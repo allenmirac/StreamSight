@@ -7,6 +7,7 @@
 #ifndef STREAMSIGHT_AI_FACE_RECOGNIZER_H
 #define STREAMSIGHT_AI_FACE_RECOGNIZER_H
 
+#include <mutex>
 #include <opencv2/dnn.hpp>
 #include <opencv2/opencv.hpp>
 #include <string>
@@ -65,6 +66,9 @@ class FaceRecognizer {
   std::string model_path_;
   bool loaded_ = false;
   cv::dnn::Net net_;
+  // Serializes access to the non-thread-safe cv::dnn::Net. This keeps the
+  // legacy HTTP /api/faces path from racing the analysis worker.
+  mutable std::mutex net_mutex_;
 
   static void L2Normalize(std::vector<float>& v);
 };

@@ -37,6 +37,18 @@ AnalysisResult FrameAnalyzer::Analyze(const cv::Mat& frame) {
   return GetLastResult();
 }
 
+AnalysisResult FrameAnalyzer::AnalyzeNow(const cv::Mat& frame) {
+  ++frame_id_;
+  last_analyze_time_ = NowSeconds();
+  AnalysisResult r = RunAnalysis(frame);
+  {
+    std::lock_guard<std::mutex> lock(result_mutex_);
+    last_result_ = r;
+  }
+  if (event_cb_) event_cb_(r);
+  return r;
+}
+
 AnalysisResult FrameAnalyzer::RunAnalysis(const cv::Mat& frame) {
   STREAMSIGHT_LATENCY_SCOPE("ai", "frame_analyze_total");
 

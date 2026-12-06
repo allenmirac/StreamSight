@@ -78,7 +78,7 @@ struct PipelineConfig {
   // ── Processing ──────────────────────────────────────────
   int output_width = 0;
   int output_height = 0;
-  FrameInterceptor frame_cb;  // AI analysis + overlay callback
+  FrameInterceptor frame_cb;  // AI/effect callback (never skipped)
 
   // ── Encoder ─────────────────────────────────────────────
   std::string codec_name = "libx264";

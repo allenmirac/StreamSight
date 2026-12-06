@@ -129,6 +129,15 @@ set(API_SRCS
 # Effect layer
 set(EFFECT_SRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/FaceRecognitionPlugin.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/PluginRegistry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/EffectConfig.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/EffectDag.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/TimeExpr.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/DagRuntime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/ResultStore.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/EffectWorkerPool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/EffectMetrics.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/effect/dag/DagScheduler.cpp
 )
 
 # Common sources for all targets

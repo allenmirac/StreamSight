@@ -534,14 +534,6 @@ bool StreamApiServer::Start() {
                res.set_content(ss.str(), "application/json");
              });
 
-  // GET /api/v1/sessions/(.+) — session status
-  svr.Get(R"(/api/v1/sessions/(.+))",
-          [this](const httplib::Request& req, httplib::Response& res) {
-            std::string id = req.matches[1];
-            auto s = GetSessionStatus(id);
-            res.set_content(SessionStatusToJson(s), "application/json");
-          });
-
   // PUT /api/v1/sessions/(.+)/effects — update effects config
   svr.Put(R"(/api/v1/sessions/(.+)/effects)",
           [this](const httplib::Request& req, httplib::Response& res) {
@@ -560,6 +552,21 @@ bool StreamApiServer::Start() {
             res.set_content(ss.str(), "application/json");
           });
 
+  // GET /api/v1/sessions/(.+)/effects — graph + node health snapshot
+  svr.Get(R"(/api/v1/sessions/(.+)/effects)",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            std::string id = req.matches[1];
+            auto session = GetSession(id);
+            if (!session) {
+              res.status = 404;
+              res.set_content("{\"error\":\"Session not found\"}",
+                              "application/json");
+              return;
+            }
+            res.set_content(session->GetEffectsSnapshotJson(),
+                            "application/json");
+          });
+
   // GET /api/v1/sessions/(.+)/results — session results
   svr.Get(R"(/api/v1/sessions/(.+)/results)",
           [this](const httplib::Request& req, httplib::Response& res) {
@@ -573,11 +580,14 @@ bool StreamApiServer::Start() {
             }
             auto status = session->GetStatus();
             auto effect_names = session->GetEffectNames();
-            // Gather face recognition results if available
+            // Real per-result-key payloads from the DAG ResultStore.
+            const std::string results_json = session->GetResultsJson();
             std::string face_results_json = "null";
             auto face_plugin = session->GetFacePlugin();
             if (face_plugin) {
               face_results_json = "\"active\"";
+            } else if (results_json != "{}") {
+              face_results_json = "\"dag\"";
             }
             std::ostringstream ss;
             ss << "{"
@@ -589,8 +599,18 @@ bool StreamApiServer::Start() {
               ss << "\"" << EscJson(effect_names[i]) << "\"";
             }
             ss << "],"
+               << "\"results\":" << results_json << ","
                << "\"face_plugin\":" << face_results_json << "}";
             res.set_content(ss.str(), "application/json");
+          });
+
+  // GET /api/v1/sessions/(.+) — session status. Registered last so the
+  // greedy (.+) pattern cannot shadow the /effects and /results routes.
+  svr.Get(R"(/api/v1/sessions/(.+))",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            std::string id = req.matches[1];
+            auto s = GetSessionStatus(id);
+            res.set_content(SessionStatusToJson(s), "application/json");
           });
 
   running_ = true;

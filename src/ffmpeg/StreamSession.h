@@ -21,7 +21,6 @@
 #include <thread>
 #include <vector>
 
-#include "../effect/EffectChain.h"
 #include "../observe/EventBus.h"
 #include "IOutputAdapter.h"
 #include "StreamPipeline.h"
@@ -38,6 +37,7 @@ using MediaSessionId = uint32_t;
 namespace streamsight::effect {
 struct EffectResult;
 class IEffectPlugin;
+class DagScheduler;
 }  // namespace streamsight::effect
 
 namespace streamsight::ffmpeg {
@@ -81,7 +81,7 @@ struct StreamSessionConfig {
   int max_reconnect = 10;
   int reconnect_delay_ms = 2000;
 
-  // AI
+  // AI (DAG-only execution path)
   bool enable_ai = true;
   int analyze_fps = 5;
 
@@ -123,6 +123,10 @@ struct FrameProcessedEvent {
   int64_t timestamp_ms;
   int face_count;
   std::string effect_results_json;
+  // Populated by the DAG scheduler path.
+  int64_t analysis_frame_id = -1;
+  int64_t analysis_age_ms = -1;
+  bool stale = false;
 };
 
 using SessionEventBus = streamsight::observe::EventBus<FrameProcessedEvent>;
@@ -152,12 +156,17 @@ class StreamSession {
 
   SessionStatus GetStatus() const;
 
-  // Replace the EffectChain with a new FaceRecognitionPlugin configured
-  // from JSON. Returns false if the plugin could not be created/opened.
+  // Atomically replace the DAG plan from a v1- or v2-shaped effects body.
+  // Returns false (and keeps the previous plan) when build/validation fails.
   bool UpdateEffects(const std::string& effects_json);
 
   // Names of active effect plugins.
   std::vector<std::string> GetEffectNames() const;
+
+  // DAG result snapshot (JSON object) and graph/health snapshot. Empty "{}"
+  // when the AI path is disabled or the plan failed to build.
+  std::string GetResultsJson() const;
+  std::string GetEffectsSnapshotJson() const;
 
   // Event bus for frame-processing notifications.
   SessionEventBus& GetEventBus() { return event_bus_; }
@@ -169,14 +178,18 @@ class StreamSession {
   // MediaSessionId assigned by the RTSP server.
   uint32_t GetSessionId() const;
 
-  // FaceRecognitionPlugin (may be nullptr if AI is disabled or init failed).
-  std::shared_ptr<streamsight::effect::IEffectPlugin> GetFacePlugin() const {
-    return face_plugin_;
-  }
+  // Resolves the current plan's FaceRecognition node. Returns a shared_ptr so
+  // callers keep the plugin alive even across a hot update; nullptr when AI
+  // is disabled or the graph has no FaceRecognition node.
+  std::shared_ptr<streamsight::effect::IEffectPlugin> GetFacePlugin() const;
 
  private:
   void RunSerial();
   void RunParallel();
+  // Shared by serial and parallel runners. Returns false only when the frame
+  // should be dropped.
+  bool ProcessFrameEffects(FFmpegFrame& frame);
+  std::string DefaultEffectsJson() const;
 
   StreamSessionConfig cfg_;
   std::atomic<bool> running_{false};
@@ -190,9 +203,9 @@ class StreamSession {
   streamsight::net::EventLoop* event_loop_ = nullptr;
   streamsight::rtsp::MediaSessionId session_id_ = 0;
 
-  // AI / Effect plugin chain
-  streamsight::effect::EffectChain effect_chain_;
-  std::shared_ptr<streamsight::effect::IEffectPlugin> face_plugin_;
+  // DAG scheduler path (atomic shared_ptr access from media + HTTP threads).
+  std::shared_ptr<streamsight::effect::DagScheduler> dag_scheduler_;
+  mutable std::mutex dag_update_mutex_;
 
   // Pipeline (used in parallel mode). Guarded by pipeline_mutex_ for
   // cross-thread access from GetStatus()/Stop() while RunParallel() runs.

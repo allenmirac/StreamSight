@@ -13,18 +13,42 @@
 #include <string>
 #include <vector>
 
+#include "PluginDescriptor.h"
+
 namespace streamsight::effect {
 
-enum class EffectCategory {
-  Analysis,   // Face detection, object detection, content moderation
-  Overlay,    // Watermark, sticker, bounding-box rendering
-  Transform,  // Beauty filter, color correction, mosaic
-  Extract,    // Keyframe extraction, summary frame capture
+// Zero-copy view of one BGR24 frame handed to a plugin.
+// In the DAG scheduler, async analysis tasks receive a private copy so the
+// media thread may continue mutating / releasing the original buffer.
+struct FrameView {
+  uint8_t* data = nullptr;
+  int width = 0;
+  int height = 0;
+  int linesize = 0;
+  int64_t frame_id = -1;
+  int64_t capture_time_us = 0;
+  bool writable = false;
+};
+
+// Opaque, plugin-owned result payload (e.g. an AnalysisResult). Stored by
+// ResultStore so ApplyResult() can render without re-running analysis.
+class EffectPayload {
+ public:
+  virtual ~EffectPayload() = default;
 };
 
 struct EffectResult {
   std::string plugin_name;
   std::string json_data;
+  std::shared_ptr<const EffectPayload> payload;
+  int64_t frame_id = -1;
+  int64_t capture_time_us = 0;
+  int64_t produced_at_us = 0;
+  int32_t ttl_ms = 0;
+  uint64_t generation = 0;
+  bool stale = false;
+  // Number of primary items (e.g. faces) in this result; used for events.
+  int item_count = 0;
 };
 
 class IEffectPlugin {
@@ -49,6 +73,38 @@ class IEffectPlugin {
   // If true, the frame data passed to Process() will be modified.
   // If false, Process() only produces metadata (no pixel change).
   virtual bool ModifiesFrame() const = 0;
+
+  // ── DAG scheduler extensions (default implementations keep v1 plugins
+  //    working unchanged) ──────────────────────────────────────────────────
+
+  // Static capability description. The default derives from the v1 methods.
+  virtual PluginDescriptor Descriptor() const {
+    PluginDescriptor d;
+    d.id = Name();
+    d.category_mask = CategoryBit(Category());
+    d.modifies_frame = ModifiesFrame();
+    d.sampleable = !ModifiesFrame();
+    d.thread_safe_instance = false;
+    return d;
+  }
+
+  // Analysis without touching the frame. Safe to call from a worker thread.
+  // Returns false when the plugin does not support read-only processing or
+  // on error.
+  virtual bool ProcessReadOnly(const FrameView& /*frame*/,
+                               EffectResult* /*result*/) {
+    return false;
+  }
+
+  // True when ApplyResult() is implemented.
+  virtual bool SupportsApplyResult() const { return false; }
+
+  // Render a cached analysis result onto the frame (inline/media thread).
+  virtual bool ApplyResult(const FrameView& /*frame*/,
+                           const EffectResult& /*cached*/,
+                           EffectResult* /*result*/) {
+    return false;
+  }
 };
 
 }  // namespace streamsight::effect

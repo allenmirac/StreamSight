@@ -5,10 +5,12 @@
 
 #include <chrono>
 #include <iostream>
+#include <sstream>
 
-#include "../effect/EffectChain.h"
-#include "../effect/EffectFactory.h"
-#include "../effect/FaceRecognitionPlugin.h"
+#include "../effect/EffectConfig.h"
+#include "../effect/IEffectPlugin.h"
+#include "../effect/dag/DagScheduler.h"
+#include "../effect/dag/EffectWorkerPool.h"
 #include "../net/EventLoop.h"
 #include "../rtsp/AACSource.h"
 #include "../rtsp/H264Source.h"
@@ -73,28 +75,35 @@ bool StreamSession::Start(StreamServer* server) {
   std::cout << "[StreamSession] RTSP: rtsp://localhost:"
             << rtsp_server_->GetPort() << "/" << cfg_.rtsp_suffix << std::endl;
 
-  // ── EffectChain (from JSON or default FaceRecognition) ──────────────
+  // ── Effects: DAG is the only execution path. ─────────────────────────
+  // A build/parse failure disables AI for this session; there is no v1
+  // fallback chain anymore.
   if (cfg_.enable_ai) {
-    std::string json = cfg_.effects_json;
-    if (json.empty()) {
-      json =
-          "{"
-          "\"detect_model\":\"models/face_detection.onnx\","
-          "\"recog_model\":\"models/face_recognition.onnx\","
-          "\"face_db_path\":\"faces.json\","
-          "\"event_log_path\":\"events.jsonl\","
-          "\"analyze_fps\":" +
-          std::to_string(cfg_.analyze_fps) + "}";
-    }
-
-    face_plugin_ =
-        streamsight::effect::EffectFactory::Create("FaceRecognition", json);
-    if (face_plugin_ && face_plugin_->Open("")) {
-      effect_chain_.AddPlugin(face_plugin_);
-    } else if (face_plugin_) {
-      std::cerr << "[StreamSession] FaceRecognitionPlugin Open failed, "
-                << "running without AI" << std::endl;
-      face_plugin_.reset();
+    const std::string json =
+        cfg_.effects_json.empty() ? DefaultEffectsJson() : cfg_.effects_json;
+    streamsight::effect::EffectConfig effect_cfg;
+    std::string parse_error;
+    if (!streamsight::effect::EffectConfig::Parse(json, &effect_cfg,
+                                                 &parse_error)) {
+      std::cerr << "[StreamSession] effects config parse failed: " << parse_error
+                << "; AI disabled" << std::endl;
+    } else {
+      std::shared_ptr<streamsight::effect::EffectDag> dag;
+      streamsight::effect::BuildError build_error;
+      if (!streamsight::effect::BuildDagFromConfig(effect_cfg, 1, &dag,
+                                                   &build_error)) {
+        std::cerr << "[StreamSession] DAG build failed: "
+                  << streamsight::effect::BuildErrorCodeName(build_error.code)
+                  << " " << build_error.message << "; AI disabled" << std::endl;
+      } else {
+        auto scheduler = std::make_shared<streamsight::effect::DagScheduler>(
+            cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool(),
+            cfg_.fps);
+        scheduler->ApplyDag(dag);
+        std::atomic_store(&dag_scheduler_, scheduler);
+        std::cout << "[StreamSession] DAG generation="
+                  << scheduler->CurrentGeneration() << std::endl;
+      }
     }
   }
 
@@ -151,8 +160,14 @@ void StreamSession::Stop() {
   session_id_ = 0;
   rtsp_server_ = nullptr;
   event_loop_ = nullptr;
-  if (face_plugin_) face_plugin_->Close();
-  effect_chain_.Clear();
+  // The run thread is joined, so no media thread can still be using the DAG
+  // scheduler. Releasing the last reference retires its plans.
+  std::shared_ptr<streamsight::effect::DagScheduler> scheduler;
+  {
+    std::lock_guard<std::mutex> lk(dag_update_mutex_);
+    scheduler = std::atomic_exchange(&dag_scheduler_, scheduler);
+  }
+  scheduler.reset();
   stopped_ = true;
 }
 
@@ -207,24 +222,114 @@ SessionStatus StreamSession::GetStatus() const {
 }
 
 bool StreamSession::UpdateEffects(const std::string& effects_json) {
-  effect_chain_.Clear();
-  face_plugin_.reset();
-
-  std::shared_ptr<streamsight::effect::IEffectPlugin> plugin =
-      streamsight::effect::EffectFactory::Create("FaceRecognition",
-                                                 effects_json);
-  if (plugin && plugin->Open("")) {
-    face_plugin_ = plugin;
-    effect_chain_.AddPlugin(face_plugin_);
-    return true;
+  // v1 single-object bodies are still accepted: EffectConfig::Parse wraps
+  // them into a one-node DAG. The runtime is always the DAG scheduler.
+  streamsight::effect::EffectConfig parsed;
+  std::string parse_error;
+  if (!streamsight::effect::EffectConfig::Parse(effects_json, &parsed,
+                                                &parse_error)) {
+    std::cerr << "[StreamSession] effects config parse failed: " << parse_error
+              << std::endl;
+    return false;
   }
-  return false;
+
+  std::shared_ptr<streamsight::effect::EffectDag> dag;
+  streamsight::effect::BuildError build_error;
+  if (!streamsight::effect::BuildDagFromConfig(parsed, 0, &dag,
+                                               &build_error)) {
+    std::cerr << "[StreamSession] DAG update rejected: "
+              << streamsight::effect::BuildErrorCodeName(build_error.code)
+              << " " << build_error.message << std::endl;
+    return false;  // keep the previous plan
+  }
+
+  std::lock_guard<std::mutex> lk(dag_update_mutex_);
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  if (!scheduler) {
+    scheduler = std::make_shared<streamsight::effect::DagScheduler>(
+        cfg_.rtsp_suffix, &streamsight::effect::SharedEffectWorkerPool(),
+        cfg_.fps);
+    std::atomic_store(&dag_scheduler_, scheduler);
+  }
+  scheduler->ApplyDag(dag);  // whole-graph atomic swap
+  return true;
 }
 
 std::vector<std::string> StreamSession::GetEffectNames() const {
   std::vector<std::string> names;
-  if (face_plugin_) names.push_back(face_plugin_->Name());
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  if (scheduler && scheduler->CurrentDag()) {
+    for (const auto& node : scheduler->CurrentDag()->nodes) {
+      names.push_back(node.id);
+    }
+  }
   return names;
+}
+
+std::shared_ptr<streamsight::effect::IEffectPlugin>
+StreamSession::GetFacePlugin() const {
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  if (!scheduler) return nullptr;
+  auto dag = scheduler->CurrentDag();
+  if (!dag) return nullptr;
+  for (const auto& node : dag->nodes) {
+    if (node.type == "FaceRecognition") return node.plugin;
+  }
+  return nullptr;
+}
+
+std::string StreamSession::GetResultsJson() const {
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  return scheduler ? scheduler->ResultsJson() : std::string("{}");
+}
+
+std::string StreamSession::GetEffectsSnapshotJson() const {
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  return scheduler ? scheduler->SnapshotJson() : std::string("{}");
+}
+
+std::string StreamSession::DefaultEffectsJson() const {
+  std::ostringstream json;
+  json << "{"
+       << "\"detect_model\":\"models/face_detection.onnx\","
+       << "\"recog_model\":\"models/face_recognition.onnx\","
+       << "\"face_db_path\":\"faces.json\","
+       << "\"event_log_path\":\"events.jsonl\","
+       << "\"analyze_fps\":" << cfg_.analyze_fps << "}";
+  return json.str();
+}
+
+bool StreamSession::ProcessFrameEffects(FFmpegFrame& f) {
+  auto scheduler = std::atomic_load(&dag_scheduler_);
+  if (!scheduler) return true;  // AI disabled or plan build failed
+
+  cv::Mat mat = FrameToMat(f);
+  streamsight::effect::FrameView view;
+  view.data = mat.data;
+  view.width = mat.cols;
+  view.height = mat.rows;
+  view.linesize = static_cast<int>(mat.step);
+  view.frame_id = f.frame_index;
+  view.capture_time_us = f.capture_time_us;
+  view.writable = true;
+
+  streamsight::effect::PressureSnapshot pressure;
+  pressure.stream_fps = cfg_.fps > 0 ? cfg_.fps : 25;
+  // Serial fills stay 0; parallel supplies real ring occupancy.
+  pressure.decode_fill = f.decode_fill;
+  pressure.process_fill = f.process_fill;
+  scheduler->OnFrame(view, pressure);
+
+  auto summary = scheduler->FrameSummary();
+  event_bus_.Publish(FrameProcessedEvent{
+      cfg_.rtsp_suffix, f.frame_index,
+      static_cast<int64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::system_clock::now().time_since_epoch())
+              .count()),
+      summary.item_count, summary.results_json, summary.analysis_frame_id,
+      summary.analysis_age_ms, summary.stale});
+  return true;
 }
 
 void* StreamSession::GetRtspServer() const {
@@ -270,22 +375,9 @@ void StreamSession::RunSerial() {
   scfg.output_height = cfg_.height;
   scfg.pace_fps = cfg_.pace_fps;
 
-  if (!effect_chain_.Empty()) {
+  if (cfg_.enable_ai) {
     scfg.frame_cb = [this](FFmpegFrame& f) -> bool {
-      cv::Mat mat = FrameToMat(f);
-      std::vector<streamsight::effect::EffectResult> results;
-      effect_chain_.ProcessFrame(mat.data, mat.cols, mat.rows, (int)mat.step,
-                                 results);
-
-      event_bus_.Publish(FrameProcessedEvent{
-          cfg_.rtsp_suffix, f.frame_index,
-          static_cast<int64_t>(
-              std::chrono::duration_cast<std::chrono::milliseconds>(
-                  std::chrono::system_clock::now().time_since_epoch())
-                  .count()),
-          0, "[]"});
-
-      return true;
+      return ProcessFrameEffects(f);
     };
   }
 
@@ -380,12 +472,9 @@ void StreamSession::RunParallel() {
   pcfg.audio_session_id = session_id_;
   pcfg.audio_channel = (int)streamsight::rtsp::channel_1;
 
-  if (!effect_chain_.Empty()) {
+  if (cfg_.enable_ai) {
     pcfg.frame_cb = [this](FFmpegFrame& f) -> bool {
-      cv::Mat mat = FrameToMat(f);
-      std::vector<streamsight::effect::EffectResult> results;
-      return effect_chain_.ProcessFrame(mat.data, mat.cols, mat.rows,
-                                        (int)mat.step, results);
+      return ProcessFrameEffects(f);
     };
   }
 

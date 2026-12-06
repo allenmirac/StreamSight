@@ -31,6 +31,9 @@ struct FFmpegFrame {
   bool is_keyframe;
   int64_t capture_time_us =
       0;  // steady_clock timestamp at capture (ReadAndDecode)
+  // Ring occupancy (0..1) supplied by the parallel pipeline; serial leaves 0.
+  float decode_fill = 0.0f;
+  float process_fill = 0.0f;
 };
 
 // Zero-copy: wrap FFmpegFrame BGR24 data as cv::Mat for AI processing.

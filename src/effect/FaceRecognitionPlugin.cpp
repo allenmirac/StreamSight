@@ -15,6 +15,56 @@
 
 namespace streamsight::effect {
 
+namespace {
+
+// Payload stored in ResultStore so ApplyResult() can draw without re-running
+// detection or recognition.
+class FaceAnalysisPayload : public EffectPayload {
+ public:
+  explicit FaceAnalysisPayload(streamsight::ai::AnalysisResult r)
+      : analysis(std::move(r)) {}
+  streamsight::ai::AnalysisResult analysis;
+};
+
+std::string AnalysisToJson(const streamsight::ai::AnalysisResult& analysis) {
+  std::string json = "{\"faces\":[";
+  for (size_t i = 0; i < analysis.faces.size(); ++i) {
+    if (i > 0) json += ",";
+    json += "{\"name\":\"" + analysis.faces[i].name + "\"" +
+            ",\"conf\":" + std::to_string(analysis.faces[i].confidence) +
+            ",\"sim\":" + std::to_string(analysis.faces[i].similarity) + "}";
+  }
+  json += "]}";
+  return json;
+}
+
+void FillFaceResult(const streamsight::ai::AnalysisResult& analysis,
+                    EffectResult* result) {
+  if (!result) return;
+  result->plugin_name = "FaceRecognition";
+  result->json_data = AnalysisToJson(analysis);
+  result->item_count = static_cast<int>(analysis.faces.size());
+}
+
+}  // namespace
+
+PluginDescriptor FaceRecognitionPluginDescriptor() {
+  PluginDescriptor d;
+  d.id = "FaceRecognition";
+  d.category_mask =
+      CategoryMask({EffectCategory::Analysis, EffectCategory::Overlay});
+  d.modifies_frame = true;         // can draw boxes via ApplyResult/Process
+  d.sampleable = true;             // ProcessReadOnly can be sampled
+  d.thread_safe_instance = false;  // owns non-thread-safe cv::dnn::Net
+  d.default_priority = 200;
+  d.default_sample_fps = 5;
+  d.default_timeout_ms = 50;
+  d.default_budget_ms = 15;
+  d.supports_apply_result = true;
+  d.produces = {"faces"};
+  return d;
+}
+
 FaceRecognitionPlugin::FaceRecognitionPlugin(const Config& cfg) : cfg_(cfg) {}
 
 FaceRecognitionPlugin::~FaceRecognitionPlugin() {
@@ -22,7 +72,8 @@ FaceRecognitionPlugin::~FaceRecognitionPlugin() {
 }
 
 bool FaceRecognitionPlugin::Open(const std::string& /*config_json*/) {
-  if (opened_) return true;
+  std::scoped_lock lock(analysis_mutex_, overlay_mutex_);
+  if (opened_.load()) return true;
 
   detector_.reset(new streamsight::ai::FaceDetector(cfg_.detect_model));
   if (!detector_->Load()) {
@@ -63,46 +114,70 @@ bool FaceRecognitionPlugin::Open(const std::string& /*config_json*/) {
         });
   }
 
-  opened_ = true;
+  opened_.store(true);
   std::cout << "[FaceRecognitionPlugin] opened" << std::endl;
   return true;
 }
 
 void FaceRecognitionPlugin::Close() {
-  if (!opened_) return;
+  std::scoped_lock lock(analysis_mutex_, overlay_mutex_);
+  if (!opened_.load()) return;
   if (logger_) logger_->Close();
   if (database_) database_->Save();
-  opened_ = false;
+  opened_.store(false);
 }
 
 bool FaceRecognitionPlugin::Process(uint8_t* bgr_data, int width, int height,
                                     int linesize, EffectResult* result) {
-  if (!opened_ || !analyzer_ || !overlay_) return false;
+  std::scoped_lock lock(analysis_mutex_, overlay_mutex_);
+  if (!opened_.load() || !analyzer_ || !overlay_) return false;
 
   // Wrap raw BGR data as cv::Mat (no copy — use existing buffer)
   cv::Mat mat(height, width, CV_8UC3, bgr_data, (size_t)linesize);
 
   streamsight::ai::AnalysisResult analysis = analyzer_->Analyze(mat);
   overlay_->Draw(mat, analysis);
+  FillFaceResult(analysis, result);
+  return true;
+}
+
+bool FaceRecognitionPlugin::ProcessReadOnly(const FrameView& frame,
+                                            EffectResult* result) {
+  std::lock_guard<std::mutex> lock(analysis_mutex_);
+  if (!opened_.load() || !analyzer_ || !frame.data) return false;
+
+  cv::Mat mat(frame.height, frame.width, CV_8UC3, frame.data,
+              static_cast<size_t>(frame.linesize));
+  streamsight::ai::AnalysisResult analysis = analyzer_->AnalyzeNow(mat);
 
   if (result) {
-    result->plugin_name = Name();
-    // Build minimal JSON: {"faces":[{"name":"Alice","conf":0.95},...]}
-    std::string json = "{\"faces\":[";
-    for (size_t i = 0; i < analysis.faces.size(); ++i) {
-      if (i > 0) json += ",";
-      json += "{\"name\":\"" + analysis.faces[i].name + "\"" +
-              ",\"conf\":" + std::to_string(analysis.faces[i].confidence) +
-              ",\"sim\":" + std::to_string(analysis.faces[i].similarity) + "}";
-    }
-    json += "]}";
-    result->json_data = json;
+    FillFaceResult(analysis, result);
+    result->payload = std::make_shared<const FaceAnalysisPayload>(analysis);
+    result->frame_id = frame.frame_id;
+    result->capture_time_us = frame.capture_time_us;
   }
+  return true;
+}
 
+bool FaceRecognitionPlugin::ApplyResult(const FrameView& frame,
+                                        const EffectResult& cached,
+                                        EffectResult* result) {
+  // Only the overlay is touched here; never wait for an analysis task.
+  std::lock_guard<std::mutex> lock(overlay_mutex_);
+  if (!opened_.load() || !overlay_ || !frame.data) return false;
+  auto payload =
+      std::dynamic_pointer_cast<const FaceAnalysisPayload>(cached.payload);
+  if (!payload) return false;
+
+  cv::Mat mat(frame.height, frame.width, CV_8UC3, frame.data,
+              static_cast<size_t>(frame.linesize));
+  overlay_->Draw(mat, payload->analysis);
+  if (result) *result = cached;
   return true;
 }
 
 streamsight::ai::AnalysisResult FaceRecognitionPlugin::GetLastResult() const {
+  std::lock_guard<std::mutex> lock(analysis_mutex_);
   static streamsight::ai::AnalysisResult empty;
   if (!analyzer_) return empty;
   return analyzer_->GetLastResult();

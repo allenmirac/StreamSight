@@ -2,7 +2,6 @@
 
 #include <string>
 
-#include "effect/EffectChain.h"
 #include "effect/EffectFactory.h"
 #include "effect/IEffectPlugin.h"
 
@@ -30,22 +29,4 @@ TEST(EffectFactory, CreatesFaceRecognitionPlugin) {
 TEST(EffectFactory, UnknownPluginReturnsNull) {
   auto plugin = streamsight::effect::EffectFactory::Create("NonExistent", "{}");
   EXPECT_EQ(plugin, nullptr);
-}
-
-TEST(EffectChain, AddAndClear) {
-  streamsight::effect::EffectChain chain;
-  auto plugin = streamsight::effect::EffectFactory::Create(
-      "FaceRecognition",
-      R"({"detect_model":"/nonexistent/d.onnx",)"
-      R"("recog_model":"/nonexistent/r.onnx",)"
-      R"("face_db_path":"/tmp/streamsight_chain_faces.json"})");
-  ASSERT_NE(plugin, nullptr);
-
-  chain.AddPlugin(plugin);
-  EXPECT_EQ(chain.Size(), 1u);
-  EXPECT_FALSE(chain.Empty());
-
-  chain.Clear();
-  EXPECT_EQ(chain.Size(), 0u);
-  EXPECT_TRUE(chain.Empty());
 }

@@ -3,6 +3,7 @@
 
 #include "StreamPipeline.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -449,22 +450,16 @@ void StreamPipeline::AIProcessLoop() {
       continue;
     }
 
-    // Rate control: skip AI if decode_ring_ is backing up
-    bool skip_ai = false;
-    if (cfg_.enable_backpressure) {
-      float fill_ratio = (float)decode_ring_.Size() / decode_ring_.Capacity();
-      float r = cfg_.drop_policy.start_drop_ratio;
-      if (fill_ratio > r + 0.15f) {
-        skip_ai = true;  // too far behind, skip AI entirely
-        backpressure_events_++;
-      } else if (fill_ratio > r && !dframe.is_keyframe) {
-        backpressure_events_++;
-        skip_ai = true;  // skip AI on non-keyframes when backlogged
-      }
-    }
-
-    // Run AI callback
-    if (cfg_.frame_cb && !skip_ai) {
+    // The DAG scheduler owns analysis downsampling/backpressure. Never skip
+    // the frame callback: inline write/overlay nodes must run every frame.
+    // decode_ring_ was just popped; add the consumed slot back so a full ring
+    // reports 1.0 (the old post-pop ratio could never exceed 0.75 at cap=4).
+    const float decode_fill = std::min(
+        1.0f, (static_cast<float>(decode_ring_.Size()) + 1.0f) /
+                  static_cast<float>(decode_ring_.Capacity()));
+    const float process_fill =
+        static_cast<float>(process_ring_.Size()) / process_ring_.Capacity();
+    if (cfg_.frame_cb) {
       FFmpegFrame ff_frame;
       ff_frame.width = dframe.width;
       ff_frame.height = dframe.height;
@@ -474,6 +469,8 @@ void StreamPipeline::AIProcessLoop() {
       ff_frame.frame_index = dframe.frame_index;
       ff_frame.is_keyframe = dframe.is_keyframe;
       ff_frame.capture_time_us = dframe.capture_time_us;
+      ff_frame.decode_fill = decode_fill;
+      ff_frame.process_fill = process_fill;
 
       cfg_.frame_cb(ff_frame);
       // Note: overlay is drawn in-place into dframe.pixel_data
@@ -525,7 +522,6 @@ void StreamPipeline::AIProcessLoop() {
                 << "] ai:  " << decode_ring_.Size() << "/"
                 << decode_ring_.Capacity() << " -> " << process_ring_.Size()
                 << "/" << process_ring_.Capacity() << " process_ring"
-                << (skip_ai ? " (skipping AI)" : "")
                 << "  pruned_demux=" << pruned_demux_
                 << "  pruned_ai=" << pruned_ai_ << std::endl;
     }

@@ -21,7 +21,6 @@
 #include <thread>
 
 #include "api/StreamApiServer.h"
-#include "effect/FaceRecognitionPlugin.h"
 #include "ffmpeg/StreamServer.h"
 #include "ffmpeg/StreamSession.h"
 
@@ -164,20 +163,12 @@ int main(int argc, char** argv) {
   }
 
   // ── HTTP API server (merged — result/event routes + v1 sessions) ──
-  streamsight::ai::FaceDatabase* face_db = nullptr;
-  streamsight::ai::FaceRecognizer* face_recog = nullptr;
-
-  // Get face components from the session's plugin for legacy API routes
-  auto face_plugin =
-      std::dynamic_pointer_cast<streamsight::effect::FaceRecognitionPlugin>(
-          session->GetFacePlugin());
-  if (face_plugin) {
-    face_db = face_plugin->GetDatabase();
-    face_recog = face_plugin->GetRecognizer();
-  }
-
-  streamsight::api::StreamApiServer api_server(cfg.http_port, face_db,
-                                               face_recog, 1000, &server);
+  // The legacy /api/faces routes need a stable database/recognizer instance.
+  // Plugins are now owned by the retire-able DAG plan, so caching their raw
+  // pointers here would dangle after a hot update. Pass nullptr: the routes
+  // return 503 instead of risking use-after-free.
+  streamsight::api::StreamApiServer api_server(cfg.http_port, nullptr, nullptr,
+                                               1000, &server);
   std::string session_id = api_server.RegisterSession(session);
   api_server.Start();
 

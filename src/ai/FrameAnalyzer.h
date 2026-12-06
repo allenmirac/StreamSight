@@ -79,6 +79,12 @@ class FrameAnalyzer {
    */
   AnalysisResult Analyze(const cv::Mat& frame);
 
+  /**
+   * @brief Run analysis immediately, bypassing the internal rate limit.
+   * Used by the DAG scheduler, which owns sampling decisions itself.
+   */
+  AnalysisResult AnalyzeNow(const cv::Mat& frame);
+
   /** @brief Thread-safe read of last cached result. */
   AnalysisResult GetLastResult() const;
 

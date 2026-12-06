@@ -46,27 +46,31 @@ std::vector<FaceBox> FaceDetector::Detect(const cv::Mat& frame) {
   STREAMSIGHT_LATENCY_SCOPE("ai", "face_detection");
   if (!loaded_ || frame.empty()) return {};
 
-  // YuNet's FPN skip-connections require a multiple-of-32 input, so run at
-  // the fixed input_size_ and scale the boxes back to the original frame.
-  cv::Mat resized;
-  cv::resize(frame, resized, input_size_);
-
-  cv::Mat blob = cv::dnn::blobFromImage(resized, 1.0, input_size_, cv::Scalar(),
-                                        /*swapRB=*/true,
-                                        /*crop=*/false);
-  net_.setInput(blob);
-
-  std::vector<cv::Mat> outs;
   try {
+    // YuNet's FPN skip-connections require a multiple-of-32 input, so run at
+    // the fixed input_size_ and scale the boxes back to the original frame.
+    cv::Mat resized;
+    cv::resize(frame, resized, input_size_);
+
+    cv::Mat blob = cv::dnn::blobFromImage(resized, 1.0, input_size_,
+                                          cv::Scalar(),
+                                          /*swapRB=*/true,
+                                          /*crop=*/false);
+    net_.setInput(blob);
+
+    std::vector<cv::Mat> outs;
     net_.forward(outs, out_names_);
+
+    const std::vector<FaceBox> candidates = detail::DecodeYuNet(
+        outs, out_names_, input_size_, frame.size(), score_thresh_);
+    return detail::Nms(candidates, nms_thresh_);
   } catch (const cv::Exception& e) {
     std::cerr << "[FaceDetector] Inference error: " << e.what() << std::endl;
     return {};
+  } catch (const std::exception& e) {
+    std::cerr << "[FaceDetector] Error: " << e.what() << std::endl;
+    return {};
   }
-
-  const std::vector<FaceBox> candidates = detail::DecodeYuNet(
-      outs, out_names_, input_size_, frame.size(), score_thresh_);
-  return detail::Nms(candidates, nms_thresh_);
 }
 
 }  // namespace streamsight::ai
