@@ -23,7 +23,6 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
     : TcpConnection(task_scheduler, sockfd),
       rtsp_(rtsp),
       task_scheduler_(task_scheduler),
-      rtp_channel_(new Channel(sockfd)),
       rtsp_request_(new RtspRequest),
       rtsp_response_(new RtspResponse) {
   this->SetReadCallback([this](std::shared_ptr<TcpConnection> conn,
@@ -35,11 +34,6 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
       [this](std::shared_ptr<TcpConnection> conn) { this->OnClose(); });
 
   last_keepalive_ms_.store(NowMs());
-
-  rtp_channel_->SetReadCallback([this]() { this->HandleRead(); });
-  rtp_channel_->SetWriteCallback([this]() { this->HandleWrite(); });
-  rtp_channel_->SetCloseCallback([this]() { this->HandleClose(); });
-  rtp_channel_->SetErrorCallback([this]() { this->HandleError(); });
 
   for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
     rtcp_channels_[chn] = nullptr;

@@ -118,7 +118,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
   std::string _nonce;
   std::unique_ptr<DigestAuthentication> auth_info_;
 
-  std::shared_ptr<streamsight::net::Channel> rtp_channel_;
   std::shared_ptr<streamsight::net::Channel> rtcp_channels_[MAX_MEDIA_CHANNEL];
   std::unique_ptr<RtspRequest> rtsp_request_;
   std::unique_ptr<RtspResponse> rtsp_response_;
