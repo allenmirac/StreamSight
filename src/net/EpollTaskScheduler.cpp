@@ -6,6 +6,10 @@
 #include <sys/epoll.h>
 #endif
 
+#include <cstring>
+
+#include "Logger.h"
+
 using namespace streamsight::net;
 
 EpollTaskScheduler::EpollTaskScheduler(int id) : TaskScheduler(id) {
@@ -54,6 +58,8 @@ void EpollTaskScheduler::Update(int operation, ChannelPtr& channel) {
   }
 
   if (::epoll_ctl(epollfd_, operation, channel->GetSocket(), &event) < 0) {
+    LOG_ERROR("epoll ctl error: op=%d, fd=%d: %s", operation,
+              static_cast<int>(channel->GetSocket()), std::strerror(errno));
   }
 #endif
 }

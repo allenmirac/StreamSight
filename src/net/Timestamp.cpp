@@ -9,19 +9,19 @@ using namespace std;
 using namespace std::chrono;
 
 std::string Timestamp::Localtime() {
-  std::ostringstream stream;
   auto now = system_clock::now();
-  time_t tt = system_clock::to_time_t(now);
+  auto t   = system_clock::to_time_t(now);
+  auto ms  = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
 
-#if defined(WIN32) || defined(_WIN32)
-  struct tm tm;
-  localtime_s(&tm, &tt);
-  stream << std::put_time(&tm, "%F %T");
-#elif defined(__linux) || defined(__linux__)
-  char buffer[200] = {0};
-  std::string timeString;
-  std::strftime(buffer, 200, "%F %T", std::localtime(&tt));
-  stream << buffer;
+  std::tm tm_buf{};
+#if defined(_WIN32)
+  localtime_s(&tm_buf, &t);
+#else
+  localtime_r(&t, &tm_buf);
 #endif
-  return stream.str();
+
+  std::ostringstream oss;
+  oss << std::put_time(&tm_buf, "%Y-%m-%d %H:%M:%S")
+      << '.' << std::setw(3) << std::setfill('0') << ms.count();
+  return oss.str();
 }

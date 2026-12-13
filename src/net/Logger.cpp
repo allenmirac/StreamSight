@@ -7,75 +7,122 @@
 
 #include "Logger.h"
 
-#include <stdarg.h>
-
-#include <iostream>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <thread>
 
 #include "Timestamp.h"
 
-using namespace streamsight::net;
+namespace streamsight::net {
 
-const char* Priority_To_String[] = {"DEBUG", "CONFIG", "INFO", "WARNING",
-                                    "ERROR"};
+const char* Logger::PriorityName(Priority p) {
+  switch (p) {
+  case LOG_DEBUG:
+    return "DEBUG";
+  case LOG_STATE:
+    return "STATE";
+  case LOG_INFO:
+    return "INFO";
+  case LOG_WARNING:
+    return "WARN";
+  case LOG_ERROR:
+    return "ERROR";
+  default:
+    return "UNKNOWN";
+  }
+}
 
-Logger::Logger() {}
+const char* Logger::BaseName(const char* path) {
+  if (path == nullptr) return "";
+  const char* last = std::strrchr(path, '/');
+  const char* backslash = std::strrchr(path, '\\');
+  if (backslash != nullptr && (last == nullptr || backslash > last)) {
+    last = backslash;
+  }
+  return last != nullptr ? last + 1 : path;
+}
+
+Logger::Logger() = default;
+
+Logger::~Logger() {
+  Exit();
+}
 
 Logger& Logger::Instance() {
   static Logger s_logger;
   return s_logger;
 }
 
-Logger::~Logger() {}
-
-void Logger::Init(char* pathname) {
-  std::unique_lock<std::mutex> lock(mutex_);
-
-  if (pathname != nullptr) {
-    ofs_.open(pathname, std::ios::out | std::ios::binary);
-    if (ofs_.fail()) {
-      std::cerr << "Failed to open logfile." << std::endl;
-    }
-  }
+void Logger::Init(const char* pathname) {
+  async_.Start(pathname != nullptr ? std::string(pathname) : std::string());
 }
 
 void Logger::Exit() {
-  std::unique_lock<std::mutex> lock(mutex_);
-
-  if (ofs_.is_open()) {
-    ofs_.close();
-  }
+  async_.Stop();
 }
 
-void Logger::Log(Priority priority, const char* __file, const char* __func,
-                 int __line, const char* fmt, ...) {
-  std::unique_lock<std::mutex> lock(mutex_);
+void Logger::SetLevel(Priority p) {
+  level_.store(p, std::memory_order_relaxed);
+}
 
-  char buf[2048] = {0};
-  sprintf(buf, "[%s][%s:%s:%d] ", Priority_To_String[priority], __file, __func,
-          __line);
-  va_list args;
-  va_start(args, fmt);
-  vsprintf(buf + strlen(buf), fmt, args);
-  va_end(args);
-  this->Write(std::string(buf));
+void Logger::Log(Priority priority, const char* file, const char* func,
+                 int line, const char* fmt, ...) {
+  if (priority < level_.load(std::memory_order_relaxed)) return;
+
+  va_list ap;
+  va_start(ap, fmt);
+  LogV(priority, file, func, line, fmt, ap);
+  va_end(ap);
 }
 
 void Logger::Log2(Priority priority, const char* fmt, ...) {
-  std::unique_lock<std::mutex> lock(mutex_);
+  if (priority < level_.load(std::memory_order_relaxed)) return;
 
-  char buf[4096] = {0};
-  sprintf(buf, "[%s] ", Priority_To_String[priority]);
-  va_list args;
-  va_start(args, fmt);
-  vsprintf(buf + strlen(buf), fmt, args);
-  va_end(args);
-  this->Write(std::string(buf));
+  va_list ap;
+  va_start(ap, fmt);
+  LogV(priority, nullptr, nullptr, 0, fmt, ap);
+  va_end(ap);
 }
 
-void Logger::Write(std::string info) {
-  if (ofs_.is_open()) {
-    ofs_ << "[" << Timestamp::Localtime() << "]" << info << std::endl;
+void Logger::LogV(Priority priority, const char* file, const char* func,
+                  int line, const char* fmt, va_list ap) {
+  va_list ap_copy;
+  va_copy(ap_copy, ap);
+
+  std::string msg;
+  if (fmt != nullptr) {
+    const int needed = std::vsnprintf(nullptr, 0, fmt, ap);
+    if (needed >= 0) {
+      msg.resize(static_cast<std::size_t>(needed) + 1);
+      const int written = std::vsnprintf(msg.data(), msg.size(), fmt, ap_copy);
+      if (written >= 0) {
+        msg.resize(static_cast<std::size_t>(written));
+      } else {
+        msg = "[format error]";
+      }
+    } else {
+      msg = "[format error]";
+    }
+  } else {
+    msg = "[format error]";
   }
+  va_end(ap_copy);
 
-  std::cout << "[" << Timestamp::Localtime() << "]" << info << std::endl;
+  std::ostringstream oss;
+  oss << '[' << Timestamp::Localtime() << ']' << '[' << PriorityName(priority)
+      << ']' << '[' << std::this_thread::get_id() << ']';
+  if (file != nullptr) {
+    oss << '[' << BaseName(file) << ':' << line << ' ' << func << ']';
+  }
+  oss << ' ' << msg << '\n';
+
+  async_.Append(oss.str());
+  if (priority >= LOG_ERROR) {
+    async_.Flush();
+  }
 }
+
+}  // namespace streamsight::net

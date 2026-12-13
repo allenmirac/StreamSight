@@ -23,6 +23,7 @@
 #include "api/StreamApiServer.h"
 #include "ffmpeg/StreamServer.h"
 #include "ffmpeg/StreamSession.h"
+#include "net/Logger.h"
 
 extern "C" {
 #include <libavutil/samplefmt.h>
@@ -62,6 +63,7 @@ static std::map<std::string, std::string> ParseArgs(int argc, char** argv) {
   args["session-timeout"] = "60";  // seconds; 0 disables idle-session reaping
   args["max-clients-per-session"] = "4";
   args["max-total-kbps"] = "0";  // 0 = unlimited
+  args["log-file"] = "";         // empty = stderr only
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -85,6 +87,10 @@ int main(int argc, char** argv) {
   signal(SIGTERM, OnSignal);
 
   auto args = ParseArgs(argc, argv);
+
+  const std::string log_file = args["log-file"];
+  streamsight::net::Logger::Instance().Init(
+      log_file.empty() ? nullptr : log_file.c_str());
 
   std::cout << "[Main] StreamSight Phase 2 — StreamSession + StreamApiServer"
             << std::endl;
@@ -197,6 +203,8 @@ int main(int argc, char** argv) {
   api_server.Stop();
   session->Stop();
   server.Stop();
+
+  streamsight::net::Logger::Instance().Exit();
 
   std::cout << "[Main] Done." << std::endl;
   return 0;
