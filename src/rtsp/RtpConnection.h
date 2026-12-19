@@ -12,6 +12,7 @@
 #include "GopCache.h"
 #include "RtcpMessage.h"
 #include "media.h"
+#include "net/Channel.h"
 #include "net/Socket.h"
 #include "net/TcpConnection.h"
 #include "rtp.h"
@@ -20,7 +21,7 @@ namespace streamsight::rtsp {
 
 class RtspConnection;
 
-class RtpConnection {
+class RtpConnection : public std::enable_shared_from_this<RtpConnection> {
  public:
   RtpConnection(std::weak_ptr<streamsight::net::TcpConnection> rtsp_connection);
   virtual ~RtpConnection();
@@ -148,6 +149,18 @@ class RtpConnection {
   int SendRtpOverTcp(MediaChannelId channel_id, RtpPacket pkt);
   int SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt);
 
+  // Registers a read Channel for the UDP RTCP socket on the owning
+  // connection's scheduler. The Channel is tied to this object so an event
+  // can never fire after the RtpConnection has been destroyed.
+  void RegisterRtcpChannel(MediaChannelId channel_id);
+  // Removes every registered RTCP Channel from its scheduler. Uses the
+  // cached scheduler because the weak_ptr to the owning connection may no
+  // longer lock during destruction.
+  void RemoveRtcpChannels();
+  // Event-loop callback: reads one datagram from the per-track RTCP socket
+  // and forwards it to OnRtcpPacket().
+  void HandleRtcpRecv(MediaChannelId channel_id);
+
   // Schedules a repeating timer on the owning connection's scheduler,
   // caching it in `scheduler_` for teardown/destruction. Returns 0 when the
   // connection is already closed, the weak_ptr has expired, or no scheduler
@@ -192,6 +205,9 @@ class RtpConnection {
   uint16_t local_rtcp_port_[MAX_MEDIA_CHANNEL];
   SOCKET rtpfd_[MAX_MEDIA_CHANNEL];
   SOCKET rtcpfd_[MAX_MEDIA_CHANNEL];
+  // Read Channels backing the UDP RTCP sockets; empty for TCP/multicast
+  // transports where no separate fd exists.
+  streamsight::net::ChannelPtr rtcp_channels_[MAX_MEDIA_CHANNEL];
 
   struct sockaddr_in peer_addr_;
   struct sockaddr_in peer_rtp_addr_[MAX_MEDIA_CHANNEL];

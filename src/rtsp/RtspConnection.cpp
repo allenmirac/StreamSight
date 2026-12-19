@@ -22,7 +22,6 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
                                TaskScheduler* task_scheduler, SOCKET sockfd)
     : TcpConnection(task_scheduler, sockfd),
       rtsp_(rtsp),
-      task_scheduler_(task_scheduler),
       rtsp_request_(new RtspRequest),
       rtsp_response_(new RtspResponse) {
   this->SetReadCallback([this](std::shared_ptr<TcpConnection> conn,
@@ -34,10 +33,6 @@ RtspConnection::RtspConnection(std::shared_ptr<Rtsp> rtsp,
       [this](std::shared_ptr<TcpConnection> conn) { this->OnClose(); });
 
   last_keepalive_ms_.store(NowMs());
-
-  for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
-    rtcp_channels_[chn] = nullptr;
-  }
 
   has_auth_ = true;
   if (rtsp->has_auth_info_) {
@@ -110,12 +105,6 @@ void RtspConnection::OnClose() {
       if (media_session) {
         media_session->RemoveClient(this->GetSocket());
       }
-    }
-  }
-
-  for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
-    if (rtcp_channels_[chn] && !rtcp_channels_[chn]->IsNoneEvent()) {
-      task_scheduler_->RemoveChannel(rtcp_channels_[chn]);
     }
   }
 }
@@ -239,17 +228,6 @@ void RtspConnection::HandleRtcp(BufferReader& buffer) {
       }
       buffer.Retrieve(pkt_size + 4);
       KeepAlive();
-    }
-  }
-}
-
-void RtspConnection::HandleRtcp(SOCKET sockfd, MediaChannelId channel_id) {
-  uint8_t buf[1500];
-  const ssize_t n = recv(sockfd, buf, sizeof(buf), 0);
-  if (n > 0) {
-    KeepAlive();
-    if (rtp_conn_ != nullptr && IsRtcp(buf, static_cast<size_t>(n))) {
-      rtp_conn_->OnRtcpPacket(channel_id, buf, static_cast<size_t>(n));
     }
   }
 }
@@ -410,17 +388,10 @@ void RtspConnection::HandleCmdSetup() {
       uint16_t peer_rtcp_port = rtsp_request_->GetRtcpPort();
       uint16_t session_id = rtp_conn_->GetRtpSessionId();
 
-      if (rtp_conn_->SetupRtpOverUdp(channel_id, peer_rtp_port,
-                                     peer_rtcp_port)) {
-        SOCKET rtcp_fd = rtp_conn_->GetRtcpSocket(channel_id);
-        rtcp_channels_[channel_id].reset(new Channel(rtcp_fd));
-        rtcp_channels_[channel_id]->SetReadCallback(
-            [rtcp_fd, channel_id, this]() {
-              this->HandleRtcp(rtcp_fd, channel_id);
-            });
-        rtcp_channels_[channel_id]->EnableReading();
-        task_scheduler_->UpdateChannel(rtcp_channels_[channel_id]);
-      } else {
+      // SetupRtpOverUdp owns the RTCP fd and registers its read Channel
+      // internally, so the connection only handles the response here.
+      if (!rtp_conn_->SetupRtpOverUdp(channel_id, peer_rtp_port,
+                                      peer_rtcp_port)) {
         goto server_error;
       }
 

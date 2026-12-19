@@ -43,10 +43,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
 
   MediaSessionId GetMediaSessionId() { return session_id_; }
 
-  streamsight::net::TaskScheduler* GetTaskScheduler() const {
-    return task_scheduler_;
-  }
-
   // Record activity (any RTSP request or RTCP packet) for the idle reaper.
   void KeepAlive();
 
@@ -78,7 +74,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
 
   bool OnRead(streamsight::net::BufferReader& buffer);
   void OnClose();
-  void HandleRtcp(SOCKET sockfd, MediaChannelId channel_id);
   void HandleRtcp(streamsight::net::BufferReader& buffer);
   bool HandleRtspRequest(streamsight::net::BufferReader& buffer);
   bool HandleRtspResponse(streamsight::net::BufferReader& buffer);
@@ -108,7 +103,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
   // from another scheduler.
   std::atomic<int64_t> last_keepalive_ms_{0};
   std::weak_ptr<Rtsp> rtsp_;
-  streamsight::net::TaskScheduler* task_scheduler_ = nullptr;
 
   ConnectionMode conn_mode_ = RTSP_SERVER;
   ConnectionState conn_state_ = START_CONNECT;
@@ -118,7 +112,6 @@ class RtspConnection : public streamsight::net::TcpConnection {
   std::string _nonce;
   std::unique_ptr<DigestAuthentication> auth_info_;
 
-  std::shared_ptr<streamsight::net::Channel> rtcp_channels_[MAX_MEDIA_CHANNEL];
   std::unique_ptr<RtspRequest> rtsp_request_;
   std::unique_ptr<RtspResponse> rtsp_response_;
   std::shared_ptr<RtpConnection> rtp_conn_;

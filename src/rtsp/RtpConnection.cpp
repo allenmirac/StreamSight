@@ -32,6 +32,7 @@ RtpConnection::RtpConnection(std::weak_ptr<TcpConnection> rtsp_connection)
   for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
     rtpfd_[chn] = 0;
     rtcpfd_[chn] = 0;
+    rtcp_channels_[chn] = nullptr;
     memset(&media_channel_info_[chn], 0, sizeof(media_channel_info_[chn]));
     media_channel_info_[chn].rtp_header.version = RTP_VERSION;
     media_channel_info_[chn].packet_seq = rd() & 0xffff;
@@ -68,6 +69,10 @@ RtpConnection::~RtpConnection() {
   if (!stats_prefix_.empty()) {
     metrics.RemovePrefix("session." + stats_prefix_);
   }
+
+  // Detach the RTCP Channels before closing their fds; an fd must never
+  // remain registered with epoll after it has been closed.
+  RemoveRtcpChannels();
 
   for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
     if (rtpfd_[chn] > 0) {
@@ -216,6 +221,10 @@ bool RtpConnection::SetupRtpOverUdp(MediaChannelId channel_id,
   media_channel_info_[channel_id].is_setup = true;
   transport_mode_ = RTP_OVER_UDP;
 
+  // The RTCP socket is receive-only on this server; own its read Channel
+  // here alongside the fd instead of leaving it with RtspConnection.
+  RegisterRtcpChannel(channel_id);
+
   return true;
 }
 
@@ -259,7 +268,7 @@ void RtpConnection::PlayWithReplay(const std::vector<CachedPacket>& replay) {
   if (!conn) return;
 
   RtspConnection* rtsp_conn = static_cast<RtspConnection*>(conn.get());
-  rtsp_conn->task_scheduler_->AddTriggerEvent([this, replay]() {
+  rtsp_conn->GetTaskScheduler()->AddTriggerEvent([this, replay]() {
     if (is_closed_) return;
     // Enable sending before replay so the cached packets pass the is_play
     // gate. Live packets queued before this event already saw is_play ==
@@ -295,6 +304,8 @@ void RtpConnection::Teardown() {
     is_closed_ = true;
     StopRtcpTimer();
     StopStatsTimer();
+    // Stop receiving RTCP immediately; the fds stay open until destruction.
+    RemoveRtcpChannels();
     // Drop per-session gauges immediately; otherwise a torn-down client's
     // output_kbps stays visible to admission control until destruction.
     if (!stats_prefix_.empty()) {
@@ -406,7 +417,7 @@ int RtpConnection::SendRtpPacket(MediaChannelId channel_id, RtpPacket pkt) {
   }
 
   RtspConnection* rtsp_conn = static_cast<RtspConnection*>(conn.get());
-  const bool ret = rtsp_conn->task_scheduler_->AddTriggerEvent(
+  const bool ret = rtsp_conn->GetTaskScheduler()->AddTriggerEvent(
       [this, channel_id, pkt]() { DoSendRtpPacket(channel_id, pkt); });
   return ret ? 0 : -1;
 }
@@ -470,6 +481,55 @@ int RtpConnection::SendRtpOverUdp(MediaChannelId channel_id, RtpPacket pkt) {
 
 // ─── RTCP reception ─────────────────────────────────────────────────────
 
+void RtpConnection::RegisterRtcpChannel(MediaChannelId channel_id) {
+  auto conn = rtsp_connection_.lock();
+  if (!conn) {
+    return;
+  }
+
+  TaskScheduler* scheduler = conn->GetTaskScheduler();
+  if (!scheduler) {
+    return;
+  }
+
+  // Cache the scheduler for teardown/destruction, where the weak_ptr can
+  // no longer be locked.
+  scheduler_ = scheduler;
+
+  auto channel = std::make_shared<Channel>(rtcpfd_[channel_id]);
+  channel->Tie(shared_from_this());
+  channel->SetReadCallback(
+      [this, channel_id]() { this->HandleRtcpRecv(channel_id); });
+  channel->EnableReading();
+  scheduler->UpdateChannel(channel);
+  rtcp_channels_[channel_id] = channel;
+}
+
+void RtpConnection::RemoveRtcpChannels() {
+  for (int chn = 0; chn < MAX_MEDIA_CHANNEL; chn++) {
+    if (rtcp_channels_[chn] && scheduler_) {
+      scheduler_->RemoveChannel(rtcp_channels_[chn]);
+    }
+    rtcp_channels_[chn].reset();
+  }
+}
+
+void RtpConnection::HandleRtcpRecv(MediaChannelId channel_id) {
+  uint8_t buf[1500];
+  const ssize_t n = recv(rtcpfd_[channel_id], buf, sizeof(buf), 0);
+  if (n <= 0) {
+    return;
+  }
+
+  if (auto conn = rtsp_connection_.lock()) {
+    static_cast<RtspConnection*>(conn.get())->KeepAlive();
+  }
+
+  if (IsRtcp(buf, static_cast<size_t>(n))) {
+    OnRtcpPacket(channel_id, buf, static_cast<size_t>(n));
+  }
+}
+
 void RtpConnection::OnRtcpPacket(MediaChannelId channel_hint,
                                  const uint8_t* data, size_t len) {
   RtcpParseResult result;
@@ -524,7 +584,7 @@ TimerId RtpConnection::StartRepeatingTimer(int interval_ms,
   if (!conn) return 0;
 
   RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
-  scheduler_ = rtsp_conn->task_scheduler_;
+  scheduler_ = rtsp_conn->GetTaskScheduler();
   if (scheduler_ == nullptr) return 0;
 
   // Periodic timer: repeats as long as the callback returns true.
@@ -541,7 +601,7 @@ void RtpConnection::StopTimer(TimerId& timer_id) {
     scheduler_->RemoveTimer(timer_id);
   } else if (auto conn = rtsp_connection_.lock()) {
     RtspConnection* rtsp_conn = (RtspConnection*)conn.get();
-    rtsp_conn->task_scheduler_->RemoveTimer(timer_id);
+    rtsp_conn->GetTaskScheduler()->RemoveTimer(timer_id);
   }
   timer_id = 0;
 }
