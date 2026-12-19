@@ -22,12 +22,17 @@ TcpConnection::TcpConnection(TaskScheduler* task_scheduler, SOCKET sockfd)
   SocketUtil::SetNoDelay(sockfd);
 
   channel_->EnableReading();
+}
+
+void TcpConnection::ConnectEstablished() {
+  channel_->Tie(shared_from_this());
   task_scheduler_->UpdateChannel(channel_);
 }
 
 TcpConnection::~TcpConnection() {
   SOCKET fd = channel_->GetSocket();
   if (fd > 0) {
+    task_scheduler_->RemoveChannel(channel_);
     SocketUtil::Close(fd);
   }
 }

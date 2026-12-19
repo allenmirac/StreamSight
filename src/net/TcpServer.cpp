@@ -31,6 +31,7 @@ TcpServer::TcpServer(EventLoop* event_loop)
               100);
         }
       });
+      conn->ConnectEstablished();
     }
   });
 }

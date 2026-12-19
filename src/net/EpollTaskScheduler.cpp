@@ -54,7 +54,7 @@ void EpollTaskScheduler::Update(int operation, ChannelPtr& channel) {
 
   if (operation != EPOLL_CTL_DEL) {
     event.data.ptr = channel.get();
-    event.events = channel->GetEvents();
+    event.events = channel->GetEvents() | EPOLLRDHUP;
   }
 
   if (::epoll_ctl(epollfd_, operation, channel->GetSocket(), &event) < 0) {

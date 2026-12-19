@@ -24,6 +24,7 @@ class TcpConnection : public std::enable_shared_from_this<TcpConnection> {
                          streamsight::net::BufferReader& buffer)>;
 
   TcpConnection(TaskScheduler* task_scheduler, SOCKET sockfd);
+  void ConnectEstablished();
   virtual ~TcpConnection();
 
   TaskScheduler* GetTaskScheduler() const { return task_scheduler_; }
@@ -35,20 +36,12 @@ class TcpConnection : public std::enable_shared_from_this<TcpConnection> {
   void Send(std::shared_ptr<char> data, uint32_t size);
   void Send(const char* data, uint32_t size);
 
-  // Result of a status-aware send. kBackpressure means the bounded write
-  // queue rejected the packet; callers should shed load (e.g. drop until
-  // the next key frame) rather than retry immediately.
   enum class SendResult { kOk, kBackpressure, kClosed };
 
-  // Status-aware variant of Send(const char*, uint32_t). The legacy Send()
-  // keeps its void signature for control-message paths that prefer fire and
-  // forget.
   SendResult SendWithStatus(const char* data, uint32_t size);
 
-  // Snapshot of the write-queue depth in packets (see BufferWriter::Size).
   size_t GetPendingWritePackets() const;
 
-  // Maximum number of queued packets (backpressure watermark denominator).
   int GetWriteQueueCapacity() const;
 
   void Disconnect();
